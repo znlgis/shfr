@@ -152,6 +152,14 @@
   var ART = (M && M.art) || PG.art || null;
   var statusEl = document.getElementById('status');
 
+  // AI 贴图可选：先等 preload（最 4s，失败就用程序化手绘），再做整套渲染与自检
+  if (ART && typeof ART.preload === 'function' && !ART.ready()) {
+    ART.preload({ timeout: 4000 }).then(renderAll, renderAll);
+    return;
+  }
+  renderAll();
+
+  function renderAll() {
   if (!ART) {
     statusEl.textContent = '未找到 2D 美术接口：35-art.js 未加载成功';
     statusEl.className = 'bad';
@@ -242,6 +250,7 @@
   var total = REPORT.checks.length;
   REPORT.summary = { passed: total - bad, total: total, iconOk: iconOk, portraitOk: portraitOk, errors: window.__ERRORS__.length };
   console.log('ART 自测：' + JSON.stringify(REPORT.summary));
+  }  // renderAll
 })();
 </script>
 </body>

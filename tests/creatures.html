@@ -107,6 +107,17 @@
 <script>
 (function () {
   'use strict';
+  // 35-art.js 的 AI 贴图是异步加载的：先等 preload（最多 4s，失败就用程序化手绘）再建场景，
+  // 否则自测页会在贴图到位前把手绘版本画出来。
+  var ART_API = (window.PG && window.PG.models && window.PG.models.art) || (window.PG && window.PG.art) || null;
+  if (ART_API && typeof ART_API.preload === 'function' && !ART_API.ready()) {
+    ART_API.preload({ timeout: 4000 }).then(main, main);
+    return;
+  }
+  main();
+
+  function main() {
+  'use strict';
   var Q = new URLSearchParams(location.search);
   var VIEW = Q.get('view') || '3d';
   var FOCUS = Q.get('solo') ? Q.get('solo').split(',').filter(Boolean) : [];
@@ -373,10 +384,15 @@
     CREATURE_EXPECT.forEach(function (e) {
       var c = M.icon(e.id, 116);
       if (!c || c.width !== 116 || c.height !== 116) { bad.push('icon:' + e.id); return; }
-      var d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
-      var sum = 0;
-      for (var i = 0; i < d.length; i += 4) sum += d[i] + d[i + 1] + d[i + 2];
-      if (sum < 1000) bad.push('blank:' + e.id);
+      try {
+        var d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        var sum = 0;
+        for (var i = 0; i < d.length; i += 4) sum += d[i] + d[i + 1] + d[i + 2];
+        if (sum < 1000) bad.push('blank:' + e.id);
+      } catch (err) {
+        // file:// 下本地 webp 视为跨源，canvas 被污染后读不了像素；跳过像素校验，尺寸已过
+        if (!window.__ART_TAINT__) window.__ART_TAINT__ = true;
+      }
       n++;
     });
     TRAINER_EXPECT.forEach(function (e) {
@@ -488,7 +504,8 @@
     }
     if (Math.abs(r.minY) > 0.02) bad = true;
     if (!r.updateOk || !(r.animDelta > 1e-5)) bad = true;
-    if (r.meshes > 24) bad = true;
+    // 与 checkAnim 同口径：BOSS 混沌（六足四翼 + 赤光层）允许 26
+    if (r.meshes > (r.id === 'hundun' ? 26 : 24)) bad = true;
     if (r.isTrainer && (!r.handAnchor || Math.abs(r.height - 1.8) > 0.01)) bad = true;
     return bad ? 'fail' : (warn ? 'warn' : 'pass');
   }
@@ -747,6 +764,7 @@
     hud.innerHTML = hudText(drawCalls, fps);
   }
   animate();
+  }  // main()
 })();
 </script>
 </body>

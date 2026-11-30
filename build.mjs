@@ -82,6 +82,42 @@ function title(t) {
 }
 
 // ---------------------------------------------------------------------------
+// AI 美术素材（src/art/*.webp，由 art-src/build-art.py 产出）
+//   单文件版：base64 内联，保持「一个文件双击即玩、离线可用」
+//   目录版/Toy：复制到 assets/art/，页面里注入相对路径前缀
+//   都没有时页面按 ../src/art/ 兜底（tests/*.html 直接开源码的场景）
+// ---------------------------------------------------------------------------
+const ART_DIR = path.join(root, 'src', 'art');
+const ART_EXT = '.webp';
+const ART_INLINE_BUDGET = 4 * 1024 * 1024;   // 内联总量上限，超了就直接外链目录版那套
+
+function readArtFiles() {
+  const out = [];
+  if (!fs.existsSync(ART_DIR)) return out;
+  for (const name of fs.readdirSync(ART_DIR).sort()) {
+    if (path.extname(name).toLowerCase() !== ART_EXT) continue;
+    const full = path.join(ART_DIR, name);
+    const st = fs.statSync(full);
+    if (!st.isFile()) continue;
+    out.push({ id: path.basename(name, ART_EXT), full, bytes: st.size });
+  }
+  return out;
+}
+
+function artInlineScript(files) {
+  const total = files.reduce((n, f) => n + f.bytes, 0);
+  if (!files.length || total * 1.37 > ART_INLINE_BUDGET) {
+    if (files.length) console.warn('[build] 提示：美术内联 ' + kb(total * 1.37) + ' KB 超过预算，单文件版改用外链');
+    return '';
+  }
+  const inline = {};
+  for (const f of files) inline[f.id] = 'data:image/webp;base64,' + fs.readFileSync(f.full).toString('base64');
+  return '<script>window.__PG_ART__=' + JSON.stringify({ inline }) + ';</script>\n';
+}
+
+const ART_SCRIPT_DIR = '<script>window.__PG_ART__={"base":"./assets/art/"};</script>\n';
+
+// ---------------------------------------------------------------------------
 // 单文件产物（保持原有行为与字节完全一致）
 // ---------------------------------------------------------------------------
 function buildSingle(outFile) {
@@ -100,9 +136,20 @@ function buildSingle(outFile) {
     body = '<script>\n' + threeSafe + '\n</script>\n<script>\n' + buildJs(true) + '\n</script>';
   }
 
+  // 贴图内联脚本要排在业务脚本之前（35-art.js 只在加载时读一次 window.__PG_ART__）
+  let artScript = '';
+  try {
+    // dev.html 在项目根，贴图按 ./src/art/ 直接引用，改图刷新即见
+    artScript = dev
+      ? '<script>window.__PG_ART__={"base":"./src/art/"};</script>\n'
+      : artInlineScript(readArtFiles());
+  } catch (e) {
+    console.warn('[build] 提示：读取 AI 美术素材失败，单文件版将回退程序化手绘', e);
+  }
+
   let html = template
     .replace('<!--CSS-->', () => '<style>' + css + '\n</style>')
-    .replace('<!--BODY-->', () => body);
+    .replace('<!--BODY-->', () => artScript + body);
   html = title(html);
 
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
@@ -131,9 +178,19 @@ function buildDir(outDir, label) {
   fs.writeFileSync(path.join(assets, 'app.css'), css, 'utf8');
   fs.writeFileSync(path.join(assets, 'app.js'), js, 'utf8');
 
+  // 美术素材：拷到 assets/art/，页面注入相对路径前缀（Toy 包要求相对路径）
+  const artFiles = readArtFiles();
+  let artScript = '';
+  if (artFiles.length) {
+    const artOut = path.join(assets, 'art');
+    fs.mkdirSync(artOut, { recursive: true });
+    for (const f of artFiles) fs.copyFileSync(f.full, path.join(artOut, path.basename(f.full)));
+    artScript = ART_SCRIPT_DIR;
+  }
+
   let html = template
     .replace('<!--CSS-->', () => '<link rel="stylesheet" href="./assets/app.css">')
-    .replace('<!--BODY-->', () => '<script src="./assets/three.min.js"></script>\n<script src="./assets/app.js"></script>');
+    .replace('<!--BODY-->', () => artScript + '<script src="./assets/three.min.js"></script>\n<script src="./assets/app.js"></script>');
   html = title(html);
 
   fs.writeFileSync(path.join(outDir, 'index.html'), html, 'utf8');
@@ -144,9 +201,13 @@ function buildDir(outDir, label) {
     ['assets/app.css', Buffer.byteLength(css)],
     ['assets/app.js', Buffer.byteLength(js)],
   ];
+  let artTotal = 0;
+  for (const f of artFiles) artTotal += f.bytes;
+  if (artFiles.length) files.push(['assets/art/*.webp', artTotal]);
   const total = files.reduce((n, f) => n + f[1], 0);
   console.log('built ' + path.relative(root, outDir) + '/  ' + kb(total) + ' KB  (dir, ' + files.length + ' files)');
   for (const [name, bytes] of files) console.log('  ' + name.padEnd(22, ' ') + String(kb(bytes)).padStart(5, ' ') + ' KB');
+  if (artFiles.length) console.log('  (' + artFiles.length + ' 张 AI 贴图已复制到 assets/art/)');
 }
 
 // ---------------------------------------------------------------------------

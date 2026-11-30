@@ -116,7 +116,7 @@
     renderer.setSize(window.innerWidth, window.innerHeight, false);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
+    renderer.toneMappingExposure = 1.04;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     E.renderer = renderer;
@@ -148,10 +148,10 @@
     E.vmScene = vmScene;
     E.vmCamera = vmCamera;
 
-    // ---- 光照：明亮阳光 ----
-    const hemi = new THREE.HemisphereLight(0xdff3ff, 0x6f9a3e, 1.35);
+    // ---- 光照：明亮阳光（卡通材质下压低环境光、抬高主光，拉开明暗层次） ----
+    const hemi = new THREE.HemisphereLight(0xdff3ff, 0x6f9a3e, 0.78);
     scene.add(hemi);
-    const sun = new THREE.DirectionalLight(0xfff3d6, 2.35);
+    const sun = new THREE.DirectionalLight(0xfff3d6, 2.75);
     sun.position.set(26, 34, 16);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
@@ -167,7 +167,7 @@
     scene.add(sun.target);
     E.sun = sun;
     // 冷色补光，让轮廓更卡通
-    const rim = new THREE.DirectionalLight(0x9fd8ff, 0.55);
+    const rim = new THREE.DirectionalLight(0x9fd8ff, 0.72);
     rim.position.set(-22, 14, -26);
     scene.add(rim);
   }
@@ -269,17 +269,27 @@
       [1.0, '准备就绪'],
     ];
     let i = 0;
+    let artDone = false;   // AI 贴图是否已加载完（超时也算完成）
+    let seqDone = false;   // 进度条时间线是否走完
+    const finish = () => {
+      if (!artDone || !seqDone) return;
+      if (bootEl) { bootEl.classList.add('done'); setTimeout(() => { bootEl.style.display = 'none'; }, 800); }
+      toTitle();
+    };
     const tick = () => {
       if (i < steps.length) {
+        // 最后一步「准备就绪」要等贴图加载完，避免标题闪出手绘再跳变
+        if (i === steps.length - 1 && !artDone) { setTimeout(tick, 60); return; }
         if (fill) fill.style.width = Math.round(steps[i][0] * 100) + '%';
         if (msg) msg.textContent = steps[i][1];
         i++;
         setTimeout(tick, 190 + Math.random() * 120);
       } else {
-        if (bootEl) { bootEl.classList.add('done'); setTimeout(() => { bootEl.style.display = 'none'; }, 800); }
-        toTitle();
+        seqDone = true;
+        finish();
       }
     };
+    Promise.resolve(E.artReady || false).then(() => { artDone = true; finish(); }, () => { artDone = true; finish(); });
     tick();
   }
 
@@ -381,10 +391,9 @@
     toTitle();
   }
 
-  function wireUI() {
-    if (!PG.ui) return;
-    PG.ui.mount && PG.ui.mount(document.getElementById('ui'));
-    // 角色卡片数据
+  // 角色卡片数据（选角屏）：AI 贴图就绪前后都调用一次，先占位手绘、后刷新成贴图
+  function buildCharData() {
+    if (!PG.ui || !PG.game || !PG.game.CHARS) return;
     try {
       const chars = PG.game.CHARS.map((c) => ({
         id: c.id, cn: c.cn, en: c.en, type: c.type, color: c.color,
@@ -397,6 +406,12 @@
       PG.ui.setCharacters && PG.ui.setCharacters(chars);
       E.charData = chars;
     } catch (e) {}
+  }
+
+  function wireUI() {
+    if (!PG.ui) return;
+    PG.ui.mount && PG.ui.mount(document.getElementById('ui'));
+    buildCharData();
 
     PG.ui.on && PG.ui.on('start', () => { PG.audio && PG.audio.init && PG.audio.init(); toSelect(); });
     PG.ui.on && PG.ui.on('select', (id) => { E.char = id || E.char; });
@@ -593,6 +608,17 @@
         E.world = { group: null, radius: 60, colliders: [], spawnPoints: [], groundY: () => 0, update() {}, reset() {} };
       }
       bindInput();
+      // AI 贴图异步预加载：绝不阻塞交互，失败/超时都静默回退程序化手绘。
+      // 就绪后重建一次角色卡数据，把选角屏上的手绘占位换成贴图。
+      const artP = (() => {
+        try {
+          if (PG.art && typeof PG.art.preload === 'function') {
+            return PG.art.preload({ timeout: 6000, onReady: () => { buildCharData(); } });
+          }
+        } catch (e) {}
+        return Promise.resolve(false);
+      })();
+      E.artReady = artP;
       wireUI();
       applyDiff(Q.get('diff') || storeGet('shfr.diff', 'easy'));
       applySens(storeGet('shfr.sens', '1'));

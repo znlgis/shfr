@@ -333,6 +333,23 @@ body {
     radial-gradient(118% 62% at 50% 0%, rgba(10, 32, 52, .62), rgba(10, 32, 52, .28) 46%, rgba(10, 32, 52, 0) 74%),
     linear-gradient(180deg, rgba(10, 32, 52, .30) 0%, rgba(10, 32, 52, 0) 34%, rgba(10, 32, 52, 0) 58%, rgba(6, 24, 42, .48) 100%);
 }
+/* AI 插画光晕层（35-art.js 加载成功后把 --sh-art-title 写成 url(...)；
+   缺失时 var(..., none) 降级为无背景，标题屏观感与之前一致） */
+.scr-title::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 62%;               /* 只压上半屏：托住标题字标，别盖到展示台和按钮区 */
+  pointer-events: none;
+  background-image: var(--sh-art-title, none);
+  background-size: cover;
+  background-position: 50% 38%;
+  opacity: .5;
+  -webkit-mask-image: linear-gradient(180deg, #000 58%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 58%, transparent 100%);
+}
 .title-deco { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
 .title-deco .deco-orb {
   position: absolute;
@@ -542,6 +559,15 @@ body {
   height: 108px;
   pointer-events: none;
   background: linear-gradient(180deg, var(--type-soft, rgba(232, 179, 58, .18)), rgba(255, 255, 255, 0));
+}
+/* 宣纸云纹底纹：图本身已是米白纸质，直接铺在卡片底层，不依赖混合模式
+   （background-blend-mode / mix-blend-mode 在无头 SwiftShader 下会整块渲染成透明） */
+.char-card {
+  background-image: var(--sh-art-card, none);
+  background-size: cover;
+  background-position: 50% 50%;
+  background-repeat: no-repeat;
+  background-color: rgba(255, 255, 255, .96);
 }
 .char-card:hover {
   transform: translateY(-5px);
@@ -866,7 +892,26 @@ body {
   text-shadow: 0 5px 0 rgba(150, 110, 25, .18);
 }
 .result-card.dead .result-title { color: var(--sh-cinnabar); text-shadow: 0 5px 0 rgba(160, 40, 30, .14); }
-.rank-wrap { display: flex; flex-direction: column; align-items: center; gap: 6px; margin: 2px 0; }
+.rank-wrap { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; margin: 2px 0; }
+/* S 评价的金云光环插画：只给 S 级加 .rank-s，垫在印章背后 */
+.rank-wrap::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  /* 48px 圆印章居中：光环跟印章同心，别盖到下方「本局评价」小字 */
+  top: calc(50% - 17px);
+  width: 138px;
+  height: 138px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  background-image: var(--sh-art-rank, none);
+  background-size: contain;
+  background-position: center;
+  background-repeat: no-repeat;
+  opacity: 0;
+  transition: opacity .45s ease;
+}
+.rank-wrap.rank-s::before { opacity: 1; }
 .rank-stamp {
   width: 96px;
   height: 96px;

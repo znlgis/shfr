@@ -88,7 +88,9 @@ PG.models = {
 }
 ```
 id / 名称 / 类型 / 高度半径一律以 `docs/MYTHOLOGY.md` 第 2、3 节为准。
-模型规范：纯程序化（球/胶囊/圆环/锥/圆柱/盒 + MeshStandardMaterial），不用外部贴图；饱和卡通配色；**脚底 y=0，朝向 -Z**；`update(dt,t)` 做呼吸/翅膀/尾巴等小动画。
+模型规范：纯程序化（球/胶囊/圆环/锥/圆柱/盒 + **MeshToonMaterial 分阶卡通材质**），不用外部贴图；饱和卡通配色；**脚底 y=0，朝向 -Z**；`update(dt,t)` 做呼吸/翅膀/尾巴等小动画。
+描边规范：每个模型给 body 顶点数最多的 ≤4 个节点各挂一层 inverted-hull 墨线（复用本体几何、只渲染背面、沿法线外扩 ~0.011），保证单模型合并后 mesh ≤ 24（BOSS ≤ 26）。`?mat=classic` 可回退原 Standard 材质做 A/B 对比。
+2D 规范：`PG.models.art.icon/portrait` 优先用 `src/art/<id>.webp`（千问 AI 生成，构建时内联或外链），失败时回退 Canvas2D 手绘；提示词真源 `art-src/prompts.json`，禁止在运行时请求站外资源。
 高度：小型 0.6~0.9，中型 0.9~1.5，饕餮 2.2，混沌 1.9，行者 1.8。
 
 ### 3.5 PG.ui（ui 实现，签名不变）

@@ -540,6 +540,17 @@
       const rk = (typeof r.rank === 'string' && r.rank) || rankOf(score, win);
       R.rank.textContent = rk;
       R.rank.className = 'rank-stamp rank-' + String(rk).toLowerCase();
+      // 外层 .rank-wrap 同步一个 rank-s/-a…：CSS 用它决定是否展示 S 评价光环插画
+      const wrap = R.rank.parentNode;
+      if (wrap && wrap.classList) {
+        const next = 'rank-' + String(rk).toLowerCase();
+        for (let i = wrap.classList.length - 1; i >= 0; i--) {
+          const cls = wrap.classList[i];
+          // 只清 rank-s/a/b/c/d 这类单字母等级类；'rank-wrap' 本身也以 rank- 开头，不能误删
+          if (/^rank-[a-z]$/.test(cls) && cls !== next) wrap.classList.remove(cls);
+        }
+        wrap.classList.add(next);
+      }
       R.rank.style.animation = 'none';
       void R.rank.offsetWidth;
       R.rank.style.animation = '';

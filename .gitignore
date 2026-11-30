@@ -14,3 +14,9 @@ Thumbs.db
 # 构建产物不入库：需要时跑 npm run build / build:dir / build:toy 生成
 # （单文件版 dist/山海森之突袭_V1.html、目录版 dist/web/、Toy 上传包 dist/toy.zip）
 dist/
+
+# AI 美术原始大图（千问 1024px PNG，约 30MB）不入库：
+# 可复现的提示词见 art-src/prompts.json，脚本 art-src/build-art.py 负责转成 src/art/*.webp
+art-src/raw/
+art-src/raw-b/
+art-src/samples/

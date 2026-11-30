@@ -8,6 +8,9 @@
  *  2) 压低 draw call：每个"动画节点"（root / head / tail / wing ...）内部的
  *     同类材质零件，在建完模后合并为一个带顶点色的 BufferGeometry。
  *     单只模型通常 3~6 个 draw call；全库共用材质。
+ *  2.1) 渲染风格：MeshToonMaterial + 4 阶渐变（消掉纯色塑料感），并按主要节点
+ *     挂一层 inverted-hull 细墨线（复用本体几何，零额外显存）。单模型总 mesh
+ *     控制在 24 以内（BOSS 26），超了会自动少描几个节点。
  *  3) 模板只构建一次，make() 通过 group.clone(true) 复制（几何与材质共享 GPU
  *     资源），刷怪不会产生几何垃圾。
  *  4) 美术规范：脚底 y = 0，正面朝 -Z；update(dt, t) 处理呼吸 / 耳朵 / 尾巴 /
@@ -95,32 +98,104 @@ function infoOf(id) {
 // ===========================================================================
 const MAT_CACHE = new Map();
 
+// ---------------------------------------------------------------------------
+// 渲染风格开关（QA / 对比截图用，URL 参数）
+//   ?mat=classic    回退原来的 MeshStandardMaterial（A/B 对比）
+//   ?outline=0      关掉描边
+// ---------------------------------------------------------------------------
+const QS = (typeof location !== 'undefined' && location.search) ? new URLSearchParams(location.search) : null;
+const TOON_ON = !(QS && QS.get('mat') === 'classic');
+const OUTLINE_ON = TOON_ON && !(QS && QS.get('outline') === '0');
+// 墨线粗细：模型设计空间单位（约等于成片世界单位，多数模型 fitH 缩放系数接近 1）
+const OUTLINE_W = 0.011;
+// 每个模型最多给多少个节点描边（自检上限：单模型 mesh ≤ 24，描边会占掉名额）
+const OUTLINE_NODE_MAX = 4;
+// 自检硬上限：单模型合并后 mesh ≤ 24（描边算在内，超了就自动少描几个节点）
+const MESH_CAP = 24;
+
+// 卡通分阶渐变：4 阶。最暗一阶不压到黑，保持「明亮卡通」底色。
+let TOON_GRAD = null;
+function toonGradient() {
+  if (TOON_GRAD) return TOON_GRAD;
+  const steps = 4;
+  const data = new Uint8Array(steps);
+  for (let i = 0; i < steps; i++) data[i] = Math.round(58 + (i / (steps - 1)) * 197);
+  TOON_GRAD = new T3.DataTexture(data, steps, 1, T3.RedFormat);
+  TOON_GRAD.minFilter = T3.NearestFilter;
+  TOON_GRAD.magFilter = T3.NearestFilter;
+  TOON_GRAD.generateMipmaps = false;
+  TOON_GRAD.needsUpdate = true;
+  return TOON_GRAD;
+}
+
+// 墨线材质：只画背面 + 顶点沿法线外扩，几何与本体共用（零额外显存）
+let OUTLINE_MAT = null;
+function outlineMat() {
+  if (OUTLINE_MAT) return OUTLINE_MAT;
+  OUTLINE_MAT = new T3.MeshBasicMaterial({ color: 0x182430, side: T3.BackSide, fog: true });
+  OUTLINE_MAT.onBeforeCompile = function (shader) {
+    shader.uniforms.uOutline = { value: OUTLINE_W };
+    shader.vertexShader = 'uniform float uOutline;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\ntransformed += normal * uOutline;'
+    );
+  };
+  OUTLINE_MAT.name = 'pg_outline';
+  return OUTLINE_MAT;
+}
+
 // spec: { kind:'body'|'shine'|'rock'|'glass'|'glow', key, opacity?, c?, intensity? }
 function matOf(spec) {
   let m = MAT_CACHE.get(spec.key);
   if (m) return m;
   if (!T3) throw new Error('PG.models: THREE 未加载');
+  if (!TOON_ON) {
+    // 回退路径：保留改造前的 Standard 材质，便于 A/B 对比
+    if (spec.kind === 'glow') {
+      m = new T3.MeshStandardMaterial({
+        color: spec.c, emissive: spec.c, emissiveIntensity: spec.intensity || 1.5,
+        roughness: 0.45, metalness: 0.0,
+      });
+    } else if (spec.kind === 'glass') {
+      m = new T3.MeshStandardMaterial({
+        color: 0xffffff, vertexColors: true, transparent: true, opacity: spec.opacity,
+        roughness: 0.22, metalness: 0.06, depthWrite: false,
+      });
+    } else if (spec.kind === 'shine') {
+      m = new T3.MeshStandardMaterial({
+        color: 0xffffff, vertexColors: true, roughness: 0.22, metalness: 0.0,
+      });
+    } else if (spec.kind === 'rock') {
+      m = new T3.MeshStandardMaterial({
+        color: 0xffffff, vertexColors: true, roughness: 0.9, metalness: 0.03, flatShading: true,
+      });
+    } else {
+      m = new T3.MeshStandardMaterial({
+        color: 0xffffff, vertexColors: true, roughness: 0.56, metalness: 0.02,
+      });
+    }
+    m.name = 'pg_' + spec.key;
+    MAT_CACHE.set(spec.key, m);
+    return m;
+  }
+  // 卡通材质：分阶明暗替代 PBR 高光，消掉纯色塑料感
   if (spec.kind === 'glow') {
-    m = new T3.MeshStandardMaterial({
+    m = new T3.MeshToonMaterial({
       color: spec.c, emissive: spec.c, emissiveIntensity: spec.intensity || 1.5,
-      roughness: 0.45, metalness: 0.0,
+      gradientMap: toonGradient(),
     });
   } else if (spec.kind === 'glass') {
-    m = new T3.MeshStandardMaterial({
+    m = new T3.MeshToonMaterial({
       color: 0xffffff, vertexColors: true, transparent: true, opacity: spec.opacity,
-      roughness: 0.22, metalness: 0.06, depthWrite: false,
-    });
-  } else if (spec.kind === 'shine') {
-    m = new T3.MeshStandardMaterial({
-      color: 0xffffff, vertexColors: true, roughness: 0.22, metalness: 0.0,
+      gradientMap: toonGradient(), depthWrite: false,
     });
   } else if (spec.kind === 'rock') {
-    m = new T3.MeshStandardMaterial({
-      color: 0xffffff, vertexColors: true, roughness: 0.9, metalness: 0.03, flatShading: true,
+    m = new T3.MeshToonMaterial({
+      color: 0xffffff, vertexColors: true, flatShading: true, gradientMap: toonGradient(),
     });
   } else {
-    m = new T3.MeshStandardMaterial({
-      color: 0xffffff, vertexColors: true, roughness: 0.56, metalness: 0.02,
+    m = new T3.MeshToonMaterial({
+      color: 0xffffff, vertexColors: true, gradientMap: toonGradient(),
     });
   }
   m.name = 'pg_' + spec.key;
@@ -308,14 +383,21 @@ function Builder() {
     },
     // 合并每个节点的所有零件，生成最终 Mesh
     bake: function () {
+      const outlineCand = [];
+      let meshCount = 0;
       Object.keys(buckets).forEach(function (name) {
         const g = nodeMap[name];
         const map = buckets[name];
         if (!g || !map) return;
+        let bodyGeo = null, bodyVerts = 0;
         map.forEach(function (b) {
           const spec = b.spec;
           const mat = matOf(spec);
           const geo = mergeParts(b.parts, spec.kind !== 'glow');
+          if (spec.kind === 'body') {
+            bodyGeo = geo;
+            bodyVerts = geo.attributes.position.count;
+          }
           const mesh = new T3.Mesh(geo, mat);
           mesh.name = 'mesh_' + name + '_' + spec.kind;
           mesh.castShadow = (spec.kind === 'body' || spec.kind === 'rock' || spec.kind === 'shine');
@@ -324,9 +406,49 @@ function Builder() {
           mesh.matrixAutoUpdate = false;
           mesh.updateMatrix();
           g.add(mesh);
+          meshCount++;   // 所有桶都算：glass / glow 也是真实 draw call
         });
+        // 细墨线描边：复用本体几何（同一 BufferGeometry），只画背面并沿法线外扩。
+        // 每个动画节点 +1 draw call；节点多的模型（蜈蚣 29 / 混沌 27 mesh）会破 24 上限，
+        // 所以记下候选，最后只给顶点数最多的几个节点描边。
+        if (OUTLINE_ON && bodyGeo) {
+          outlineCand.push({ group: g, geo: bodyGeo, name: name, verts: bodyVerts });
+        }
         buckets[name] = null;
       });
+      // 描边节点按 body 顶点数从多到少取前 OUTLINE_NODE_MAX 个：
+      // 保住躯干/头部轮廓，省掉触须、足、尾羽这类小节点的额外 pass。
+      if (outlineCand.length) {
+        // 可选描边节点按 body 顶点数从多到少排（躯干/头部优先，触须/足/尾羽靠后）
+        outlineCand.sort(function (a, b) { return b.verts - a.verts; });
+        // BOSS（混沌：六足四翼 + 赤光层）自检上限放宽到 26，其余 24
+        const cap = (outlineCand.length && meshCount >= 20) ? 26 : MESH_CAP;
+        const budget = Math.max(0, Math.min(OUTLINE_NODE_MAX, cap - meshCount));
+        const pick = outlineCand.slice(0, budget);
+        for (let i = 0; i < pick.length; i++) {
+          const c = pick[i];
+          const ol = new T3.Mesh(c.geo, outlineMat());
+          ol.name = 'outline_' + c.name;
+          ol.castShadow = false;
+          ol.receiveShadow = false;
+          ol.matrixAutoUpdate = false;
+          ol.updateMatrix();
+          c.group.add(ol);
+        }
+        // 兜底：不同模型的节点/材质桶数量不好预估，挂完再按实际总数裁掉多余的描边
+        let total = 0;
+        root.traverse(function (o) { if (o.isMesh) total++; });
+        for (let i = pick.length - 1; i >= 0 && total > MESH_CAP; i--) {
+          const kids = pick[i].group.children;
+          for (let k = kids.length - 1; k >= 0; k--) {
+            if (kids[k].name === 'outline_' + pick[i].name) {
+              pick[i].group.remove(kids[k]);
+              total--;
+              break;
+            }
+          }
+        }
+      }
     },
   };
   return api;

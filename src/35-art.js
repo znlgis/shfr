@@ -2,8 +2,13 @@
  * 35-art.js — PG.models.art
  * 山海 · 森之突袭 2D 美术：18 只异兽圆形图标 + 4 位行者半身头像
  * ----------------------------------------------------------------------------
- * 1) 全部在 0..1 单位空间用 Canvas2D 手绘，g.scale(size,size) 后天然适配任意像素尺寸。
- * 2) 纯几何拼装：圆 / 椭圆 / 多边形 / 圆角矩形 / 渐变 / 描边；无外部贴图，离线可用。
+ * 0) 两套画法，同一接口：
+ *    - 首选千问 AI 贴图（src/art/<id>.webp，单文件版 base64 内联 / 目录版 assets/art/），
+ *      preload() 加载完成后 icon/portrait 直接画贴图；
+ *    - 贴图缺失、加载失败、超时或未加载完成时，回退下面这套 Canvas2D 手绘，
+ *      保证断网 / 旧产物 / 自测页都不白屏。
+ * 1) 手绘部分在 0..1 单位空间用 Canvas2D 绘制，g.scale(size,size) 后天然适配任意像素尺寸。
+ * 2) 纯几何拼装：圆 / 椭圆 / 多边形 / 圆角矩形 / 渐变 / 描边；无外部依赖，离线可用。
  * 3) 配色与造型严格按 docs/MYTHOLOGY.md 第 2、3 节（主色 / 特征 / 属性徽章）。
  * 4) 对外只挂 PG.models.art = { icon(id,size), portrait(id,size), has(id) }：
  *    - icon 最小 16px、portrait 最小 32px，尺寸取整；同 id 同尺寸命中缓存。
@@ -1728,6 +1733,129 @@
     return c || null;
   }
 
+  // =========================================================================
+  // 3.5 千问 AI 贴图层（可选）：有图用图，无图 / 加载失败 / 未加载完成时回退程序化手绘
+  //   - 构建时由 build.mjs 注入 window.__PG_ART__：
+  //       单文件版 { inline: { id: 'data:image/webp;base64,...' } }
+  //       目录版   { base: './assets/art/' }
+  //   - 源码直开（tests/art.html 等）没有注入，按 ../src/art/ 相对路径读取；
+  //   - 图片是可选增强：任何失败都必须安静降级，绝不抛错、绝不阻塞游戏。
+  // =========================================================================
+  var ART_CFG = (typeof window !== 'undefined' && window.__PG_ART__) || null;
+  var ART_IMG = Object.create(null);
+  var ART_PROMISE = null;
+  var ART_DONE = false;
+
+  function artUrl(id) {
+    if (ART_CFG && ART_CFG.inline && ART_CFG.inline[id]) return ART_CFG.inline[id];
+    var base = (ART_CFG && ART_CFG.base) || '../src/art/';
+    return base + id + '.webp';
+  }
+
+  // B 档界面插画：只做 CSS 背景，不进 icon/portrait，加载完把 URL 写进 CSS 变量
+  var EXTRA_ART = {
+    bg_title_glow: '--sh-art-title',
+    bg_card_texture: '--sh-art-card',
+    bg_rank_s: '--sh-art-rank'
+  };
+
+  function artIds() {
+    var out = [], k;
+    for (k in ICONS) if (Object.prototype.hasOwnProperty.call(ICONS, k)) out.push(k);
+    for (k in TRAINER_ART) if (Object.prototype.hasOwnProperty.call(TRAINER_ART, k)) out.push(k);
+    for (k in EXTRA_ART) if (Object.prototype.hasOwnProperty.call(EXTRA_ART, k)) out.push(k);
+    return out;
+  }
+
+  // 把已加载的界面插画挂到 :root 的 CSS 变量上；CSS 侧 var(--sh-art-xxx, none) 自动降级。
+  // 注意：CSS 变量里的相对 URL 是相对「样式表」解析的，而 base 是相对「页面」写的——
+  // 直接用相对路径会解析成 assets/assets/art/… 而 404，所以必须先拼成绝对地址。
+  function absArtUrl(id) {
+    var u = artUrl(id);
+    if (!u || u.indexOf('data:') === 0) return u;
+    try {
+      if (typeof window !== 'undefined' && window.location && window.location.href) {
+        return new URL(u, window.location.href).href;
+      }
+    } catch (e) { /* 老浏览器没有 URL 构造器时退回相对路径 */ }
+    return u;
+  }
+
+  function applyArtVars() {
+    try {
+      var root = document.documentElement;
+      if (!root || !root.style || !root.style.setProperty) return;
+      for (var id in EXTRA_ART) {
+        if (!Object.prototype.hasOwnProperty.call(EXTRA_ART, id)) continue;
+        if (!artImage(id)) continue;
+        root.style.setProperty(EXTRA_ART[id], 'url("' + absArtUrl(id) + '")');
+      }
+    } catch (e) { /* 变量注入失败只是少了插画，不影响功能 */ }
+  }
+
+  function artImage(id) {
+    var img = ART_IMG[id];
+    if (!img) return null;
+    return (img.naturalWidth || img.width) ? img : null;
+  }
+
+  function loadArt(id) {
+    return new Promise(function (resolve) {
+      var img;
+      try { img = new Image(); } catch (e) { resolve(false); return; }
+      img.onload = function () { ART_IMG[id] = img; resolve(true); };
+      img.onerror = function () { resolve(false); };
+      try { img.src = artUrl(id); } catch (e) { resolve(false); }
+    });
+  }
+
+  // 预加载全部贴图；返回 Promise<boolean>（true = 至少一张可用）。超时/失败都 resolve。
+  function preload(opts) {
+    if (ART_PROMISE) return ART_PROMISE;
+    var o = opts || {};
+    var ids = artIds();
+    if (!ids.length) { ART_DONE = true; ART_PROMISE = Promise.resolve(false); return ART_PROMISE; }
+    ART_PROMISE = new Promise(function (resolve) {
+      var settled = false, left = ids.length, any = false;
+      function finish() {
+        if (settled) return;
+        settled = true;
+        ART_DONE = true;
+        CACHE.clear();                       // 作废手绘缓存，之后统一走贴图
+        applyArtVars();                      // 界面插画 -> CSS 变量
+        if (any && typeof o.onReady === 'function') {
+          try { o.onReady(); } catch (e) { /* 回调失败不影响游戏 */ }
+        }
+        resolve(any);
+      }
+      var timer = setTimeout(finish, Math.max(1000, o.timeout || 8000));
+      ids.forEach(function (id) {
+        loadArt(id).then(function (ok) {
+          if (ok) any = true;
+          left--;
+          if (left <= 0) { clearTimeout(timer); finish(); }
+        });
+      });
+    });
+    return ART_PROMISE;
+  }
+
+  // 贴图版图标：与手绘同尺寸缓存，避免每帧重绘
+  function artCanvas(id, s, radius) {
+    var img = artImage(id);
+    if (!img) return null;
+    var m = mkCanvas(s);
+    if (!m.g) return null;
+    var g = m.g;
+    g.save();
+    g.beginPath();
+    cRR(g, 0, 0, 1, 1, radius, null, null, 0);
+    g.clip();
+    try { g.drawImage(img, 0, 0, 1, 1); } catch (e) { g.restore(); return null; }
+    g.restore();
+    return m.canvas;
+  }
+
   function icon(id, size) {
     try {
       if (!ICONS[id]) return null;
@@ -1735,6 +1863,11 @@
       var key = 'i|' + id + '|' + s;
       var c = cacheGet(key);
       if (c) return c;
+      // 有 AI 贴图就用贴图（已按圆角裁剪 + 左上高光），绘制失败再回退手绘
+      if (ART_DONE) {
+        var ac = artCanvas(id, s, 0.18);
+        if (ac) { CACHE.set(key, ac); return ac; }
+      }
       var m = mkCanvas(s);
       if (!m.g) return null;
       var g = m.g;
@@ -1768,6 +1901,10 @@
       var key = 'p|' + id + '|' + s;
       var c = cacheGet(key);
       if (c) return c;
+      if (ART_DONE) {
+        var ac = artCanvas(id, s, 0.16);
+        if (ac) { CACHE.set(key, ac); return ac; }
+      }
       var m = mkCanvas(s);
       if (!m.g) return null;
       var g = m.g;
@@ -1796,7 +1933,11 @@
     return !!(ICONS[id] || TRAINER_ART[id]);
   }
 
-  var api = { icon: icon, portrait: portrait, has: has };
+  // 就绪标志：true 表示贴图加载已结束（可能全部失败，此时仍用程序化手绘）
+  function ready() { return ART_DONE; }
+  function artReady() { return ART_DONE; }
+
+  var api = { icon: icon, portrait: portrait, has: has, preload: preload, ready: ready, artSource: function (id) { return artImage(id) ? 'ai' : 'procedural'; } };
 
   // 构建顺序保证 30-models 先加载；若缺席也不报错，仍可用 PG.art 自测
   try {
