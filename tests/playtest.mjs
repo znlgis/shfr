@@ -1137,6 +1137,51 @@ async function main() {
     return sample;
   });
 
+  /* ------------------------- 阶段 10：无尽模式 ------------------------- */
+  await step('endless', async () => {
+    // 切到无尽模式并重开一局
+    await evaluate('(function(){ try { PG.main.applyMode("endless"); PG.main.startGame("t_bolt"); PG.game.setGod(true); PG.game.setDmgMul(10); } catch (e) {} return true; })()', 15000);
+    await sleep(600);
+    let snap = await stateSnap();
+    const modeInfo = await evaluateJson('JSON.stringify({ mode: PG.game.mode, modeInfo: PG.game.modeInfo, best: PG.game.getBest ? PG.game.getBest() : null })', 15000);
+
+    // 跳到第 9 波（第 2 轮），确认不会触发通关结算
+    const jump = await evaluateJson('JSON.stringify({ wave: PG.game.jumpWave(8), state: PG.game.state.wave, round: PG.game.round, mode: PG.game.state.mode })', 15000);
+    await sleep(400);
+    snap = await stateSnap();
+    check('endless-wave', '无尽模式波次可越过 8 波', (snap.wave || 0) >= 9, true,
+      'wave=' + snap.wave + ' mode=' + snap.mode + ' round=' + (modeInfo && modeInfo.mode));
+    check('endless-not-win', '无尽模式越过 8 波后仍在地图上（不结算）', snap.mode === 'playing', true, 'mode=' + snap.mode);
+    check('endless-round', '无尽模式进入第 2 轮', (jump && jump.round >= 2), false, JSON.stringify(jump));
+    check('endless-mode-api', 'PG.game 暴露模式接口与纪录', !!(modeInfo && modeInfo.mode === 'endless' && modeInfo.best), false, JSON.stringify(modeInfo));
+
+    // 第 1 轮 BOSS（第 8 波）与第 2 轮 BOSS（第 16 波）血量对比
+    const boss1 = await evaluateJson('(function(){ PG.game.jumpWave(7); var b = PG.game.state.boss; return JSON.stringify({ wave: PG.game.state.wave, hp: b ? b.hpMax : -1 }); })()', 15000);
+    // 无双生 bug 回归：无尽 BOSS 波只能有一只混沌（否则一轮拿两份馈赠）
+    const rus = await sim(3, { fire: false });
+    const spawn = await evaluateJson('JSON.stringify({ hundun: PG.game.enemies.filter(function(e){ return e.alive && e.type === "hundun"; }).length, queued: (function(){ var d = PG.game.getDebug ? PG.game.getDebug() : {}; return d.queue; })() })', 15000);
+    check('endless-boss-single', '无尽 BOSS 波只刷一只混沌', spawn && spawn.hundun <= 1, true, JSON.stringify(spawn));
+    await sleep(200);
+    const boss2 = await evaluateJson('(function(){ PG.game.jumpWave(15); var b = PG.game.state.boss; return JSON.stringify({ wave: PG.game.state.wave, hp: b ? b.hpMax : -1 }); })()', 15000);
+    R.metrics.endless = { jump, modeInfo, boss1, boss2 };
+    check('endless-boss-scale', '第 2 轮 BOSS 血量高于第 1 轮', boss1 && boss2 && boss2.hp > boss1.hp, true,
+      'round1=' + (boss1 && boss1.hp) + ' round2=' + (boss2 && boss2.hp));
+
+    // HUD 应显示"无尽"
+    const hudText = await evaluate('(function(){ try { return __PGT.clean((document.getElementById("ui") || {}).innerText || "").slice(0, 240); } catch (e) { return ""; } })()', 12000);
+    check('endless-hud', 'HUD 显示无尽模式轮次信息', /无尽|轮/.test(String(hudText || '')), false, String(hudText || '').slice(0, 120));
+
+    // 死亡结算：最佳纪录应写入（走真实受击链路）
+    const rec = await evaluateJson('(function(){ try { PG.game.jumpWave(11); PG.game.killPlayer(); } catch (e) { return JSON.stringify({ err: String(e && e.message || e) }); } return JSON.stringify({ best: PG.game.getBest(), mode: PG.game.state.mode, newBest: !!PG.game.state.newBest, wave: PG.game.state.wave }); })()', 15000);
+    await sleep(500);
+    R.metrics.endlessRecord = rec;
+    check('endless-record', '无尽模式有最佳纪录通道（localStorage）', !!(rec && rec.best), false, JSON.stringify(rec));
+
+    // 收尾：切回普通模式，避免影响后续收尾检查
+    await evaluate('(function(){ try { PG.main.applyMode("normal"); } catch (e) {} return true; })()', 10000);
+    return { jump, boss1, boss2 };
+  });
+
   /* ------------------------- 收尾：汇总页面错误 ------------------------- */
   const pageErr = await collectPageErrors();
   R.metrics.pageErrors = pageErr;

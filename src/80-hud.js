@@ -31,6 +31,7 @@
     const waveMeta = $('div', 'hud-wave-meta', waveBox);
     D.el.waveName = $('span', 'hud-wave-label', waveMeta);
     D.el.waveLeft = $('span', 'hud-wave-left', waveMeta);
+    D.el.waveGift = $('span', 'hud-wave-gift', waveMeta);
     D.el.diff = $('div', 'hud-diff', top);
 
     // BOSS 血条
@@ -284,10 +285,19 @@
       if (D.el.vig) D.el.vig.classList.toggle('on', crit);
       D.el.vig.classList.toggle('on', crit);
     }
-    if (L.wave !== s.wave) {
-      L.wave = s.wave;
+    const endless = !s.waveTotal;
+    if (L.wave !== s.wave || L.waveTotal !== s.waveTotal || L.round !== s.round) {
+      L.wave = s.wave; L.waveTotal = s.waveTotal; L.round = s.round;
       D.el.waveNum.textContent = '第 ' + s.wave + ' 波';
-      D.el.waveName.textContent = '共 ' + s.waveTotal + ' 波';
+      D.el.waveName.textContent = endless ? ('第 ' + (s.round || 1) + ' 轮 · 无尽') : ('共 ' + s.waveTotal + ' 波');
+      D.el.waveNum.parentNode.classList.toggle('endless', endless);
+      D.el.waveNum.parentNode.classList.toggle('round-2', endless && (s.round || 1) >= 3);
+    }
+    if (L.gift !== s.gift) {
+      L.gift = s.gift;
+      const g = s.gift || 0;
+      D.el.waveGift.textContent = endless && g > 0 ? '馈赠 ' + g : '';
+      D.el.waveGift.classList.toggle('on', endless && g > 0);
     }
     if (L.left !== s.enemiesLeft) {
       L.left = s.enemiesLeft;
@@ -344,7 +354,13 @@
     }
     // BOSS
     if (s.boss) {
-      if (!L.bossOn) { L.bossOn = true; D.el.boss.classList.add('on'); D.el.bossName.textContent = s.boss.name; }
+      // 名字也要跟随刷新：无尽模式里上一只混沌结算到下一只之间，血条可能一直是 on
+      if (!L.bossOn || L.bossName !== s.boss.name) {
+        L.bossOn = true;
+        L.bossName = s.boss.name;
+        D.el.boss.classList.add('on');
+        D.el.bossName.textContent = s.boss.name;
+      }
       const r = clamp(s.boss.hp / (s.boss.hpMax || 1), 0, 1);
       D.el.bossFill.style.transform = 'scaleX(' + r.toFixed(3) + ')';
       if (L.bossGhost === undefined || r < L.bossGhost - 0.002) { L.bossGhost = L.bossGhost === undefined ? r : Math.max(r, L.bossGhost - 0.004); }
@@ -383,7 +399,12 @@
     const on = !!(lock && lock.on);
     el.classList.toggle('lock', on);
     el.classList.toggle('alert', !!(on && lock.alert));
-    const s = 5 + (spread || 0) * 12;
+    // 命中脉冲：准星向内收一下再弹回（配合命中音与顿帧）
+    const nowP = performance.now();
+    const dtP = crossAt ? Math.min(0.05, (nowP - crossAt) / 1000) : 0;
+    crossAt = nowP;
+    crossPulse = Math.max(0, crossPulse - dtP * 8.5);
+    const s = Math.max(2.2, 5 + (spread || 0) * 12 - crossPulse * 2.4);
     D.el.crosst.style.transform = 'translate(-50%,-50%) translateY(' + (-s) + 'px)';
     D.el.crossb.style.transform = 'translate(-50%,-50%) translateY(' + s + 'px)';
     D.el.crossl.style.transform = 'translate(-50%,-50%) translateX(' + (-s) + 'px)';
@@ -463,13 +484,19 @@
   };
 
   let hitT = 0;
-  ui.hitmarker = function (kind) {
+  let crossPulse = 0, crossAt = 0;
+  // 命中反馈分层：普通白 / 暴击金 / 击杀朱砂，时长与尺寸都随力度变化
+  ui.hitmarker = function (kind, power) {
     ensureDom();
     if (!D.ready) return;
     const el = D.el.hit;
-    el.className = 'hud-hit on ' + (kind === 'crit' ? 'crit' : kind === 'kill' ? 'kill' : '');
+    const k = kind === 'crit' ? 'crit' : kind === 'kill' ? 'kill' : '';
+    el.className = 'hud-hit on ' + k;
+    const p = clamp(Number(power) || (k === 'crit' ? 1.25 : k === 'kill' ? 1.35 : 1), 0.6, 2);
+    el.style.setProperty('--hm', p.toFixed(2));
+    crossPulse = Math.max(crossPulse, k === 'crit' ? 1.4 : k === 'kill' ? 1.15 : 1);
     clearTimeout(hitT);
-    hitT = setTimeout(() => { el.className = 'hud-hit'; }, 130);
+    hitT = setTimeout(() => { el.className = 'hud-hit'; }, k === 'kill' ? 240 : k === 'crit' ? 190 : 120);
   };
 
   ui.damageFrom = function (angle) {

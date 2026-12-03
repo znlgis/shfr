@@ -9,7 +9,7 @@
     renderer: null, scene: null, camera: null, world: null, clock: 0, last: 0,
     mode: 'boot', titleT: 0, showcase: null, fpsAcc: 0, fpsFrames: 0, fps: 60,
     locked: false, started: false, bootT: 0, char: 't_bolt', canvas: null,
-    sens: 1, diff: 'easy', lockTries: 0,
+    sens: 1, diff: 'easy', modeId: 'normal', lockTries: 0,
     err: [],
   };
   const Q = new URLSearchParams(location.search);
@@ -26,6 +26,13 @@
     try { PG.game && PG.game.setDifficulty && PG.game.setDifficulty(E.diff); } catch (e) {}
     try { PG.ui && PG.ui.setDifficulty && PG.ui.setDifficulty(E.diff); } catch (e) {}
     return E.diff;
+  }
+  // 玩法模式：URL ?mode= 优先，其次本地记忆，默认普通
+  function applyMode(id) {
+    E.modeId = (PG.game && PG.game.MODES && PG.game.MODES[id]) ? id : 'normal';
+    try { PG.game && PG.game.setMode && PG.game.setMode(E.modeId); } catch (e) {}
+    try { PG.ui && PG.ui.setMode && PG.ui.setMode(E.modeId); } catch (e) {}
+    return E.modeId;
   }
   function applySens(v) {
     const n = Number(v);
@@ -341,12 +348,18 @@
         const diff = PG.game.difficulty || { id: 'normal', cn: '标准' };
         const rank = PG.game.rankFor ? PG.game.rankFor(score, mode === 'win')
           : (mode === 'win' ? (score > 16000 ? 'S' : score > 11000 ? 'A' : 'B') : (score > 8000 ? 'B' : score > 4000 ? 'C' : 'D'));
+        const endless = PG.game.mode === 'endless';
+        const best = PG.game.getBest ? PG.game.getBest() : { wave: 0, score: 0 };
         if (PG.ui && PG.ui.setResult) PG.ui.setResult({
-          wave: st.wave, waveTotal: PG.game.WAVE_TOTAL, score: score,
+          wave: st.wave, waveTotal: endless ? 0 : PG.game.WAVE_TOTAL,
+          round: endless ? (PG.game.round || 1) : 0,
+          mode: PG.game.mode, gift: PG.game.giftLv || 0,
+          score: score,
           comboMax: st.comboMax, time: Math.round(st.time), kills: pl ? pl.kills : 0,
           hits: pl ? pl.hits : 0, shots: pl ? pl.shots : 0,
           rank: rank, win: mode === 'win',
           diff: diff.id, diffCn: diff.cn,
+          newBest: !!st.newBest, bestWave: best.wave, bestScore: best.score,
         });
       } catch (e) {}
       PG.ui && PG.ui.hudVisible && PG.ui.hudVisible(false);
@@ -420,6 +433,11 @@
       applyDiff(id);
       storeSet('shfr.diff', E.diff);
       try { if (PG.ui.toast && PG.game.difficulty) PG.ui.toast('难度 · ' + PG.game.difficulty.cn, 1400); } catch (e) {}
+    });
+    PG.ui.on && PG.ui.on('mode', (id) => {
+      applyMode(id);
+      storeSet('shfr.mode', E.modeId);
+      try { if (PG.ui.toast && PG.game.modeInfo) PG.ui.toast('模式 · ' + PG.game.modeInfo.cn + (E.modeId === 'endless' ? '（下一局生效）' : ''), 1600); } catch (e) {}
     });
     PG.ui.on && PG.ui.on('sens', (v) => {
       applySens(v);
@@ -621,6 +639,7 @@
       E.artReady = artP;
       wireUI();
       applyDiff(Q.get('diff') || storeGet('shfr.diff', 'easy'));
+      applyMode(Q.get('mode') || storeGet('shfr.mode', 'normal'));
       applySens(storeGet('shfr.sens', '1'));
       // 尺寸
       const applyLayout = () => {
@@ -818,5 +837,5 @@
   else boot2();
 
   // 对外：便于 QA 直接调用
-  PG.main = { E, startGame, toTitle, doPause, doResume, restartGame, quitToTitle, applyDiff, applySens };
+  PG.main = { E, startGame, toTitle, doPause, doResume, restartGame, quitToTitle, applyDiff, applyMode, applySens };
 })();

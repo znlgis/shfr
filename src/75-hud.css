@@ -290,3 +290,23 @@
 .hud-hit { width: 34px; height: 34px; margin: -17px 0 0 -17px; }
 .hud-hit i { width: 3px; height: 12px; }
 
+/* ---- 命中反馈分层（配合 80-hud 的 hitmarker(kind, power)） ---- */
+.hud-hit {
+  transition: opacity .08s linear;
+  transform-origin: 50% 50%;
+  transform: scale(calc(var(--hm, 1) * .9));
+  will-change: opacity, transform;
+}
+.hud-hit.on { transform: scale(var(--hm, 1)); }
+.hud-hit.kill { filter: drop-shadow(0 0 6px rgba(208, 67, 46, .85)); }
+.hud-hit.crit { filter: drop-shadow(0 0 7px rgba(232, 179, 58, .9)); }
+
+/* 准星部件加一点弹性过渡，命中内收时更顺滑（数值由 JS 每帧驱动） */
+.hud-cross i { transition: background .12s linear, box-shadow .12s linear; }
+.hud-cross.lock i { box-shadow: 0 0 0 1.5px rgba(36,49,63,.55), 0 0 12px rgba(232, 179, 58, .95); }
+/* ---- 无尽模式波次条 ---- */
+.hud-wave-gift { display: none; color: #d0432e; font-weight: 900; }
+.hud-wave-gift.on { display: inline; }
+.hud-wave.endless { border-color: #d0432e; }
+.hud-wave.endless .hud-wave-n { color: #d0432e; }
+.hud-wave.round-2 { box-shadow: 0 0 0 3px rgba(208, 67, 46, .28), 0 6px 18px rgba(36, 49, 63, .22); }

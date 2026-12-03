@@ -67,6 +67,12 @@
   ];
   const STATS = [['hp', '体力'], ['dmg', '伤害'], ['rate', '射速'], ['spd', '速度']];
 
+  // 玩法模式：与难度正交（难度管"妖物有多狠"，模式管"打多久"）
+  const MODE_META = [
+    { id: 'normal', cn: '普通', en: 'NORMAL', desc: '8 波通关 · 有始有终，见好就收', color: '#2f6fae' },
+    { id: 'endless', cn: '无尽', en: 'ENDLESS', desc: '一直打下去 · 每轮更凶，死了才结算', color: '#d0432e' },
+  ];
+
   /* ================================= 状态 ================================= */
   const D = {
     mounted: false,
@@ -93,6 +99,10 @@
     hoverAt: 0,
     diffId: 'easy',
     diffEls: [],
+    modeId: 'normal',
+    modeEls: [],
+    pauseMode: null,
+    pauseModeEls: [],
     pauseDiff: null,
     pauseDiffEls: [],
     sensRange: null,
@@ -249,6 +259,27 @@
     }
     setDifficulty(D.diffId, false);
 
+    // 模式二选一（普通 / 无尽）
+    const modeBox = mk('div', 'sel-diffs sel-modes', s);
+    const mHead = mk('div', 'sel-diff-head', modeBox);
+    mk('b', 'sel-diff-t', mHead, '模式');
+    mk('span', 'sel-diff-s', mHead, '无尽模式会一直打下去，每轮更难');
+    const mGrid = mk('div', 'sel-diff-grid sel-mode-grid', modeBox);
+    D.modeEls = [];
+    for (let i = 0; i < MODE_META.length; i++) {
+      const m = MODE_META[i];
+      const b = mk('button', 'diff-card mode-card', mGrid);
+      b.type = 'button';
+      b.style.setProperty('--dc', m.color);
+      const nm = mk('div', 'dc-head', b);
+      mk('b', 'dc-cn', nm, m.cn);
+      mk('span', 'dc-en', nm, m.en);
+      mk('p', 'dc-desc', b, m.desc);
+      b.addEventListener('click', () => { if (D.modeId !== m.id) { fx('ui_click'); setMode(m.id, true); } });
+      D.modeEls.push({ id: m.id, el: b });
+    }
+    setMode(D.modeId, false);
+
     const foot = mk('footer', 'sel-foot', s);
     const ult = mk('div', 'sel-ult', foot);
     mk('span', 'ult-tag', ult, '灵兽技');
@@ -376,6 +407,20 @@
       D.pauseDiffEls.push({ id: d.id, el: b });
     }
 
+    const modeRow = mk('div', 'pause-diff pause-mode', card);
+    mk('span', 'pause-diff-l', modeRow, '模式');
+    D.pauseMode = mk('b', 'pause-diff-v', modeRow, '普通');
+    D.pauseModeEls = [];
+    for (let i = 0; i < MODE_META.length; i++) {
+      const m = MODE_META[i];
+      const b = mk('button', 'pause-diff-btn', modeRow);
+      b.type = 'button';
+      b.textContent = m.cn;
+      b.style.setProperty('--dc', m.color);
+      b.addEventListener('click', () => { if (D.modeId !== m.id) { fx('ui_click'); setMode(m.id, true); } });
+      D.pauseModeEls.push({ id: m.id, el: b });
+    }
+
     const sensRow = mk('div', 'pause-sens', card);
     mk('span', 'st-lbl', sensRow, '视角灵敏度');
     const sr = mk('input', 'ui-range pause-range', sensRow);
@@ -488,6 +533,21 @@
     return id;
   }
 
+  function setMode(id, user) {
+    if (!MODE_META.some((m) => m.id === id)) id = 'normal';
+    const changed = id !== D.modeId;
+    D.modeId = id;
+    const meta = MODE_META.find((m) => m.id === id) || MODE_META[0];
+    for (const it of D.modeEls) it.el.classList.toggle('sel', it.id === id);
+    for (const it of D.pauseModeEls) it.el.classList.toggle('sel', it.id === id);
+    if (D.pauseMode) {
+      D.pauseMode.textContent = meta.cn;
+      D.pauseMode.style.setProperty('--dc', meta.color);
+    }
+    if (changed && user) emit('mode', id);
+    return id;
+  }
+
   function partnerName() {
     try {
       if (PG.game && PG.game.char && PG.game.char.partnerCn) return PG.game.char.partnerCn;
@@ -517,25 +577,34 @@
     const g = gameState();
     const r = D.result || {};
     const win = kind === 'win';
+    const modeId = (typeof r.mode === 'string' && r.mode) || D.modeId;
+    const endless = modeId === 'endless' || num(r.waveTotal, num(g.waveTotal, 8)) === 0;
     const total = Math.max(1, Math.round(num(r.waveTotal, num(g.waveTotal, 8))));
     let wave = Math.round(num(r.wave, num(g.wave, win ? total : 1)));
-    wave = clamp(wave, 0, total);
+    wave = clamp(wave, 0, endless ? Math.max(1, wave) : total);
+    const round = Math.max(1, Math.round(num(r.round, num(g.round, 1))));
     const score = Math.round(num(r.score, num(g.score, 0)));
     const combo = Math.round(num(r.comboMax, num(g.comboMax, 0)));
     const time = num(r.time, num(g.time, 0));
 
-    R.kicker.textContent = win ? ('第 ' + total + ' 波 · 混沌之核已净化') : ('第 ' + Math.max(1, wave) + ' 波 · 山海古径');
-    R.refs.wave.textContent = wave + ' / ' + total;
+    if (endless) {
+      R.kicker.textContent = '第 ' + Math.max(1, wave) + ' 波 · 第 ' + round + ' 轮';
+    } else {
+      R.kicker.textContent = win ? ('第 ' + total + ' 波 · 混沌之核已净化') : ('第 ' + Math.max(1, wave) + ' 波 · 山海古径');
+    }
+    R.refs.wave.textContent = endless ? (Math.max(1, wave) + ' 波') : (wave + ' / ' + total);
     R.refs.score.textContent = group(score);
     R.refs.combo.textContent = 'x' + combo;
     R.refs.time.textContent = fmtTime(time);
     const diffId = (typeof r.diff === 'string' && r.diff) || D.diffId;
     const diffMeta = DIFF_META.find((d) => d.id === diffId) || DIFF_META[0];
-    if (R.diff) R.diff.textContent = '难度 · ' + diffMeta.cn;
+    if (R.diff) R.diff.textContent = '难度 · ' + diffMeta.cn + (endless ? ' · 模式 · 无尽' : '');
     R.who.textContent = '「' + partnerName() + '」';
     R.text.textContent = win
       ? '成功了！山泽的暗影散了——多谢你，行者！'
-      : '别灰心，行者……我们再试一次，山林还等着我们！';
+      : (endless
+        ? '你守住了 ' + Math.max(1, wave) + ' 波。' + (r.newBest ? '新的纪录！' : ('历史最佳 ' + Math.max(0, Math.round(num(r.bestWave, 0))) + ' 波。')) + '山林还没有安静下来……'
+        : '别灰心，行者……我们再试一次，山林还等着我们！');
     if (R.rank) {
       const rk = (typeof r.rank === 'string' && r.rank) || rankOf(score, win);
       R.rank.textContent = rk;
@@ -634,8 +703,10 @@
       ensureCards(false);
       renderSelFoot();
       setDifficulty(D.diffId, false);
+      setMode(D.modeId, false);
     } else if (name === 'pause') {
       setDifficulty(D.diffId, false);
+      setMode(D.modeId, false);
     } else if (name === 'dead' || name === 'win') {
       renderResult(name);
     }
@@ -831,6 +902,8 @@
   ui.setResult = setResult;
   ui.setDifficulty = function (id) { return setDifficulty(id, false); };
   ui.getDifficulty = function () { return D.diffId; };
+  ui.setMode = function (id) { return setMode(id, false); };
+  ui.getMode = function () { return D.modeId; };
   ui.setSens = function (v) {
     const n = Number(v);
     D.sens = clamp(isFinite(n) && n > 0 ? n : 1, 0.6, 1.6);

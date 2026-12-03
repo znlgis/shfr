@@ -1305,3 +1305,13 @@ body {
   box-shadow: 0 5px 0 rgba(36, 49, 63, .16);
 }
 .unsup-card button:active { transform: translateY(2px); box-shadow: 0 2px 0 rgba(36, 49, 63, .16); }
+}
+/* ---- 模式选择（普通 / 无尽，与难度卡共用视觉语言） ---- */
+.sel-modes { margin-top: 8px; }
+.sel-mode-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.mode-card { border-style: dashed; }
+.mode-card.sel { border-style: solid; }
+.pause-mode { margin-top: 6px; }
+@media (max-width: 720px) {
+  .sel-mode-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

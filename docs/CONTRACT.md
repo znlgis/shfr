@@ -96,18 +96,37 @@ id / 名称 / 类型 / 高度半径一律以 `docs/MYTHOLOGY.md` 第 2、3 节�
 ### 3.5 PG.ui（ui 实现，签名不变）
 ```js
 PG.ui = { mount(rootEl), screen(name), setCharacters(list), on(evt,fn), hud(state),
-  banner(title,sub,ms), toast(text,ms), subtitle(who,text,ms), hitmarker(kind),
+  banner(title,sub,ms), toast(text,ms), subtitle(who,text,ms), hitmarker(kind,power),
   damageFrom(angleRad), killfeed(text,kind), damageNumber(sx,sy,text,kind),
   setCrosshair(v,spread), setAmmoWarn(v), setObjectives(list), fps(v), isTouch(),
-  setPlayerCard(card), hudVisible(v), setResult(r) }
+  setPlayerCard(card), hudVisible(v), setResult(r),
+  setMode(id), getMode(), setDifficulty(id), getDifficulty() }
 ```
+`setResult(r)` 载荷（Lead 在 90-main 调用）：
+`{ wave, waveTotal, round, mode, gift, score, comboMax, time, kills, hits, shots, rank, win, diff, diffCn, newBest, bestWave, bestScore }`
+—— `waveTotal === 0` / `mode === 'endless'` 时按无尽模式渲染（显示轮次与历史最佳，不显示 "/ 8"）。
 `setCharacters(list)` 每项：`{ id, cn, en, type:'lei'|'mu'|'huo'|'shui', color, weapon, passive, ult,
   stats:{hp,dmg,rate,spd}, portrait:canvas, partner, partnerCn, partnerIcon:canvas }`
-`hud(state)` 字段不变：`{ hp,hpMax,wave,waveTotal,enemiesLeft,score,combo,comboMax,ammo,ammoMax,
-  reserve,weaponName,weaponColor,reloading,reloadT,dashCd,dashMax,boss:{name,hp,hpMax}|null,charge,time,fps }`
+`hud(state)` 字段：`{ hp,hpMax,wave,waveTotal,enemiesLeft,score,combo,comboMax,ammo,ammoMax,
+  reserve,weaponName,weaponColor,reloading,reloadT,dashCd,dashMax,boss:{name,hp,hpMax}|null,charge,time,fps,
+  mode,round,gift }`
+  —— 新增 `mode`（'normal'|'endless'）、`round`（无尽轮次，普通为 0）、`gift`（山海馈赠层数）；
+  **`waveTotal === 0 表示无尽模式`**，HUD 此时不显示"共 N 波"而显示"第 R 轮 · 无尽"。
 
 ### 3.6 主循环契约（src/90-main.js，Lead）
 `PG.game.start(characterId)` 开始一局；`PG.game.pause()/resume()/restart()`；`PG.game.state` 为状态对象。
+
+#### 3.6.1 模式与手感（V2 新增，Lead 维护）
+```js
+PG.game.MODES / MODE_ORDER / MODE_DEFAULT  // 普通 / 无尽
+PG.game.setMode(id)                       // 与 setDifficulty 正交，下一局生效
+PG.game.getBest() -> {wave,score}         // 无尽最佳纪录（localStorage: shfr.endless.best）
+PG.game.mode / modeInfo / round / giftLv  // 只读运行时状态
+PG.game.ENDLESS                           // 无尽难度曲线参数表（可直接调）
+PG.game.jumpWave(idx) / killPlayer()      // QA 专用（playtest 用，不影响正常玩法）
+```
+手感参数集中在 `src/50-game.js` 的 `FEEL` 常量表（后坐弹簧 / 顿帧时长 / 抖动 / 连发音量 / 空仓延时），
+改手感只动这张表。命中顿帧只压缩"世界时间"（`hitstop` 缩放 dt），相机、准星、HUD 仍走真实 dt。
 
 ## 4. 美术与风格（山海国风，明亮）
 
@@ -138,6 +157,6 @@ Lead 集成后跑整局自动验收 + 截图；交付物必须：双击打开即
 
 **标题**：山海 · 森之突袭 ｜ SHAN HAI: FOREST RAID
 **一句话**：混沌之气侵入山海秘境，上古妖物纷纷苏醒。你作为行者，带着灵兽深入古林，用法器击退妖物，直捣山海之眼。
-**流程**：启动加载 → 标题（实时古林背景）→ 选行者（4 选 1）→ 古林战斗（8 波，第 8 波 BOSS 混沌）→ 结算。
+**流程**：启动加载 → 标题（实时古林背景）→ 选行者（4 选 1）+ 难度/模式 → 古林战斗（普通：8 波，第 8 波 BOSS 混沌；无尽：波次无限，每 8 波一轮，每轮一只混沌）→ 结算。
 四位行者：雷公（lei，灵兽夔牛）、句芒（mu，麒麟）、祝融（huo，毕方）、玄冥（shui，玄武）。
 十八异兽与八波阵容、对白、配色：见 `docs/MYTHOLOGY.md` 第 2~6 节。

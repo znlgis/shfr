@@ -10,6 +10,32 @@
   const pick = (a) => a[(Math.random() * a.length) | 0];
   const nowS = () => performance.now() / 1000;
 
+  // ============================ 手感参数（集中调参） ============================
+  // 射击手感全部走这一张表：改数值不用翻业务代码。
+  const FEEL = {
+    // 每发后坐脉冲（rad）：离火铳/灵种杖重，雷光锤/玄水枪轻快
+    kick: { t_bolt: 0.030, t_leaf: 0.085, t_ember: 0.075, t_tide: 0.032 },
+    // 每发的左右交替幅度（rad）
+    kickSide: { t_bolt: 0.010, t_leaf: 0.026, t_ember: 0.022, t_tide: 0.010 },
+    // 回正弹簧：k 刚度 / c 阻尼（c ≈ 2√k 为临界阻尼，越大回正越"跟手"）
+    springK: 110,
+    springC: 19,
+    recoilDecay: 9,      // 脉冲量（控制 FOV / 视模后退）的衰减速度
+    shakeShot: 0.045,    // 每发镜头抖动
+    shakeHit: 0.014,     // 命中抖动
+    shakeCrit: 0.032,    // 暴击抖动
+    // 命中顿帧（秒）：只压缩世界时间，镜头与 HUD 不受影响
+    hitstop: { hit: 0.018, crit: 0.032, kill: 0.055, boss: 0.030 },
+    hitstopMax: 0.09,
+    hitstopScale: 0.12,
+    // 连发音量递增，停火后回落
+    volStep: 0.06,
+    volMax: 0.25,
+    volRelax: 2.2,
+    dryDelay: 0.28,      // 空仓后延迟自动装填（留出"咔"的反馈时间）
+    flashTime: 0.07,
+  };
+
   // ============================ 角色配置 ============================
   const CHARS = [
     {
@@ -108,6 +134,33 @@
   const DIFF_ORDER = ['easy', 'normal', 'hard'];
   const DIFF_DEFAULT = 'easy';
 
+  // ============================ 玩法模式 ============================
+  // 普通：8 波通关（原版）。无尽：波次无限，每 8 波算一轮，轮次越高越难。
+  const MODES = {
+    normal: { id: 'normal', cn: '普通', desc: '8 波通关 · 见好就收' },
+    endless: { id: 'endless', cn: '无尽', desc: '一直打下去 · 每轮更难' },
+  };
+  const MODE_ORDER = ['normal', 'endless'];
+  const MODE_DEFAULT = 'normal';
+
+  const ENDLESS = {
+    wavesPerRound: 8,
+    // 每轮比上一轮多出来的倍率（轮 1 = 基准，不加成）
+    hp: 0.55, dmg: 0.22, spd: 0.06, cd: 0.05, drip: 0.08, score: 0.3,
+    cap: { hp: 6, dmg: 3, spd: 1.45, cd: 0.6, drip: 0.45, score: 3.2 },
+    maxAdd: 4,        // 每波最多追加多少只
+    maxAliveAdd: 1,   // 每轮同屏上限 +1
+    maxAliveCap: 16,
+    // 每击败一次混沌的"山海馈赠"
+    gift: { dmg: 0.08, spd: 0.04, reload: 0.06, hp: 0.08, maxLv: 10 },
+    bestKey: 'shfr.endless.best',
+    // 越往后混入的高阶妖物池
+    pool: [
+      ['zhen', 'mumei'], ['xuanfeng', 'jiuwei'], ['zheng', 'chiru'],
+      ['chimei', 'jiaoren'], ['wangliang', 'bashe'], ['taotie'],
+    ],
+  };
+
   // ============================ 波次 ============================
   const WAVES = [
     { name: '林间异动', tip: '山里的灵气乱了……有东西在盯着我们！先瞄准脚下有光环的妖物！', list: [['lushu', 4], ['wugong', 2]] },
@@ -129,7 +182,11 @@
     waves: null, enemies: [], projectiles: [], eprojectiles: [], fx: [],
     pending: [], focus: null,
     diff: DIFFS[DIFF_DEFAULT], diffId: DIFF_DEFAULT, sens: 1,
+    playMode: MODE_DEFAULT, round: 1, giftLv: 0,
+    gift: { dmg: 1, spd: 1, reload: 1, hp: 1 },
+    best: { wave: 0, score: 0 },
     mats: {}, texes: {},
+    hitstop: 0,
     onEnd: null,
   };
 
@@ -183,6 +240,8 @@
       eye: 1.62, onGround: true, vy: 0,
       fireCd: 0, ammo: char.gun.ammoMax, reloading: false, reloadT: 0,
       recoil: 0, bloom: 0, camShake: 0,
+      recoilVis: 0, recoilVel: 0, recoilSide: 0, recoilSideVel: 0, recoilDir: 1,
+      shotStreak: 0, shotStreakT: 0, dryT: 0, dryCd: 0, flashT: 0,
       dashCd: 0, dashT: 0, dashDir: new THREE.Vector3(), invuln: 0,
       ultCd: 0, ultMax: 13,
       charge: 0, emberT: 0, tideCount: 0, outT: 0,
@@ -399,11 +458,31 @@
     g.add(core, glow);
     return g;
   }
+  // 曳光：两枚渐隐光点拖在弹丸后方（Sprite 始终朝向相机，不会因视角变细而消失）
+  function addTracer(group, color, size) {
+    for (let i = 1; i <= 2; i++) {
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: getGlow(), color, transparent: true, opacity: 0.42 / i,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+      }));
+      sp.scale.setScalar(Math.max(0.05, size * (6.2 - i * 1.7)));
+      sp.position.set(0, 0, -i * 0.32);
+      group.add(sp);
+    }
+  }
+
   function fireProjectile(from, dir, gun, dmgMul, isEnemy, colorOverride) {
     const color = colorOverride != null ? colorOverride : (isEnemy ? 0xff5a5a : gun.projColor);
     const size = isEnemy ? 0.16 : 0.13;
     const mesh = makeProjMesh(color, size);
     mesh.position.copy(from);
+    if (!isEnemy) {
+      // 弹丸整体朝向飞行方向，曳光才会"拖在后面"
+      try {
+        addTracer(mesh, color, size);
+        mesh.lookAt(from.clone().add(dir));
+      } catch (e) {}
+    }
     G.scene.add(mesh);
     const spd = isEnemy ? (gun.projSpd || 20) : gun.speed;
     const p = {
@@ -565,7 +644,11 @@
 
     const d = G.diff;
     const boss = def.kind === 'boss';
-    const hp = Math.max(1, Math.round(def.hp * (opt.hpMul || 1) * (boss ? d.bossHp : d.enemyHp)));
+    // 无尽：在难度之上再叠一层轮次倍率（普通模式 tier 为 null，等价于 1）
+    const tier = isEndless() ? endlessMul(G.round) : null;
+    const tHp = tier ? tier.hp : 1, tDmg = tier ? tier.dmg : 1;
+    const tSpd = tier ? tier.spd : 1, tCd = tier ? tier.cd : 1;
+    const hp = Math.max(1, Math.round(def.hp * (opt.hpMul || 1) * (boss ? d.bossHp : d.enemyHp) * tHp));
     // 材质自发光基线：用于「受击闪白 / 准星聚焦呼吸光」
     for (const m of mats) {
       if (!m.emissive) continue;
@@ -579,13 +662,13 @@
       hitRadius: Math.max(0.55, radius * 1.3),
       hitCenter: new THREE.Vector3(x, (def.y || 0) + height * 0.5, z),
       // 难度生效后的实际数值（AI 一律读这些字段，不再直接读 def）
-      spd: def.spd * d.enemySpd,
-      cdMax: def.cd * d.enemyCd,
-      dmg: (def.dmg || 8) * d.enemyDmg,
+      spd: def.spd * d.enemySpd * tSpd,
+      cdMax: def.cd * d.enemyCd * tCd,
+      dmg: (def.dmg || 8) * d.enemyDmg * tDmg,
       range: def.range || 26,
       projSpd: (def.projSpd || 20) * d.eProjSpd,
-      dashSpeed: 17 * d.enemySpd,
-      cd: rand(0.6, 1.6) * d.enemyCd, state: 'spawn', flash: 0,
+      dashSpeed: 17 * d.enemySpd * tSpd,
+      cd: rand(0.6, 1.6) * d.enemyCd * tCd, state: 'spawn', flash: 0,
       yOff: 0, anim: rand(0, 10), spawnT: 0, dying: 0, slow: 0,
       dashT: 0, dashCd: 0, dashDir: new THREE.Vector3(), teleT: 2.5,
       windT: 0, alert: 0, focus: false, aura: null,
@@ -604,7 +687,7 @@
     const pl = G.player;
     let mult = 1;
     if (pl && pl.emberT > 0) mult *= 1.4;
-    dmg = Math.max(1, Math.round(dmg * mult * (G.dmgMul || 1)));
+    dmg = Math.max(1, Math.round(dmg * mult * (G.dmgMul || 1) * (G.gift ? G.gift.dmg : 1)));
     e.hp -= dmg;
     e.flash = 0.09;
     if (hitPoint && pl) {
@@ -617,7 +700,12 @@
     if (pl) {
       pl.hits++;
       addCombo(kind === 'crit' ? 2 : 1);
-      if (PG.audio) PG.audio.sfx(kind === 'crit' ? 'crit' : 'hit', { vol: 0.5 });
+      const isCrit = kind === 'crit' || kind === 'splash';
+      // 命中音按距离衰减：远处的敌人打起来声音更薄、更远
+      const near = hitPoint ? clamp(1 - pl.pos.distanceTo(hitPoint) / 42, 0.3, 1) : 1;
+      if (PG.audio) PG.audio.sfx(isCrit ? 'crit' : 'hit', { vol: (isCrit ? 0.5 : 0.46) * near, rate: rand(0.95, 1.05) });
+      pl.camShake = Math.min(0.4, pl.camShake + (isCrit ? FEEL.shakeCrit : FEEL.shakeHit));
+      hitstop(isCrit ? 'crit' : 'hit');
       showDamageText(hitPoint, dmg, kind);
       if (G.char && G.char.id === 't_bolt') pl.charge = Math.min(5, pl.charge + 1);
       if (G.char && G.char.id === 't_tide') pl.tideCount = (pl.tideCount + 1) % 5;
@@ -654,13 +742,72 @@
     const col = e.kind === 'boss' ? 0xffb04a : e.kind === 'elite' ? 0xe8b33a : 0x9ef06b;
     spawnSpark(e.hitCenter.clone(), col, e.kind === 'boss' ? 60 : e.kind === 'elite' ? 26 : 12, e.kind === 'boss' ? 2.4 : 1.2, 0.9);
     spawnRing(e.pos.clone().setY(0.15), col, e.kind === 'boss' ? 4 : 1.6, 0.55);
-    if (PG.ui && PG.ui.hitmarker) PG.ui.hitmarker('kill');
+    hitstop(e.kind === 'boss' ? 'boss' : 'kill');
+    if (PG.ui && PG.ui.hitmarker) PG.ui.hitmarker('kill', e.kind === 'boss' ? 1.6 : 1.2);
     if (PG.audio) PG.audio.sfx('kill', { vol: e.kind === 'enemy' ? 0.5 : 0.85 });
     if (PG.ui && PG.ui.killfeed) PG.ui.killfeed('击败 ' + (CN[e.type] || e.type) + '  +' + gain, e.kind === 'boss' ? 'boss' : e.kind === 'elite' ? 'elite' : 'kill');
     if (e.kind === 'boss') {
       G.state.boss = null;
-      setTimeout(() => winGame(), 900);
+      if (isEndless()) endlessBossReward();
+      else setTimeout(() => winGame(), 900);
     }
+  }
+
+  // 无尽：击败混沌 → 「山海馈赠」玩家成长，然后进入下一轮
+  function endlessBossReward() {
+    const pl = G.player;
+    const g = ENDLESS.gift;
+    G.giftLv = Math.min(g.maxLv, G.giftLv + 1);
+    G.gift = {
+      dmg: 1 + g.dmg * G.giftLv,
+      spd: 1 + g.spd * G.giftLv,
+      reload: Math.max(0.55, 1 - g.reload * G.giftLv),
+      hp: 1 + g.hp * G.giftLv,
+    };
+    if (pl) {
+      pl.hpMax = Math.round(G.char.hp * G.diff.playerHp * G.gift.hp);
+      pl.hp = pl.hpMax;
+      pl.ammo = G.char.gun.ammoMax;
+      pl.reloading = false;
+      pl.speed = 5.4 * G.char.speed * G.gift.spd;
+    }
+    G.state.score += 3000 * (1 + Math.min(2.5, G.state.combo * 0.05));
+    saveBest();
+    if (PG.ui) {
+      if (PG.ui.banner) {
+        PG.ui.banner('山海馈赠 · 第 ' + G.giftLv + ' 层',
+          '伤害 +' + Math.round(g.dmg * G.giftLv * 100) + '% · 移速 +' + Math.round(g.spd * G.giftLv * 100) + '% · 体力上限 +' + Math.round(g.hp * G.giftLv * 100) + '%', 2600);
+      }
+      if (PG.ui.toast) PG.ui.toast('混沌已净化，下一轮更难，也更强！', 2200);
+    }
+    if (PG.audio) PG.audio.sfx('levelup', { vol: 0.9 });
+  }
+
+  // ---- 无尽最佳纪录（localStorage） ----
+  function loadBest() {
+    try {
+      const raw = window.localStorage.getItem(ENDLESS.bestKey);
+      if (raw) {
+        const o = JSON.parse(raw) || {};
+        G.best = {
+          wave: Math.max(0, Math.round(Number(o.wave) || 0)),
+          score: Math.max(0, Math.round(Number(o.score) || 0)),
+        };
+      }
+    } catch (e) {}
+    return G.best;
+  }
+  function saveBest() {
+    if (!isEndless()) return false;
+    const wave = Math.max(0, Math.round(G.state.wave || 0));
+    const score = Math.max(0, Math.round(G.state.score || 0));
+    let improved = false;
+    if (wave > G.best.wave) { G.best.wave = wave; improved = true; }
+    if (score > G.best.score) { G.best.score = score; improved = true; }
+    if (improved) {
+      try { window.localStorage.setItem(ENDLESS.bestKey, JSON.stringify(G.best)); } catch (e) {}
+    }
+    return improved;
   }
 
   function meleeAttack(e, mul) {
@@ -783,7 +930,9 @@
 
     e.slow = Math.max(0, e.slow - dt);
     const slowMul = e.slow > 0 ? 0.45 : 1;
-    const spd = e.spd * slowMul * (1 + (G.state.wave - 1) * 0.045);
+    // 波次内速度爬升：普通模式轻微上浮（封顶 1.45）；无尽模式已由轮次倍率接管，不再叠加
+    const waveRamp = isEndless() ? 1 : Math.min(1.45, 1 + (G.state.wave - 1) * 0.045);
+    const spd = e.spd * slowMul * waveRamp;
     let mvx = 0, mvz = 0;
     const attackRange = 1.8 + e.radius;
 
@@ -950,6 +1099,12 @@
       pl.hp = 0;
       pl.dead = true;
       G.state.mode = 'dead';
+      // 无尽：死亡即结算，并刷新最佳纪录
+      if (isEndless()) {
+        G.state.newBest = saveBest();
+        G.state.bestWave = G.best.wave;
+        G.state.bestScore = G.best.score;
+      }
       if (PG.audio) { PG.audio.music('lose'); PG.audio.sfx('lose', { vol: 1 }); }
       if (G.onEnd) G.onEnd('dead');
     }
@@ -960,19 +1115,40 @@
     const pl = G.player;
     if (pl.reloading || pl.ammo >= G.char.gun.ammoMax) return;
     pl.reloading = true;
-    pl.reloadT = G.char.gun.reload;
+    pl.reloadT = G.char.gun.reload * (G.gift ? G.gift.reload : 1);
+    pl.dryT = 0;
     if (PG.audio) PG.audio.sfx('reload', { vol: 0.5 });
+  }
+
+  // 空仓：一声干脆的"咔"，并把自动装填推迟一小会儿，让玩家听得见打空了
+  function dryFire() {
+    const pl = G.player;
+    if (pl.dryCd > 0) return;
+    pl.dryCd = 0.16;
+    pl.fireCd = Math.max(pl.fireCd, 0.1);
+    // 只在还没排上装填时挂计时，否则连点会不停把倒计时顶回去（会永久卡在空仓）
+    if (pl.dryT <= 0 && !pl.reloading) pl.dryT = FEEL.dryDelay;
+    if (PG.audio) PG.audio.sfx('empty', { vol: 0.45 });
   }
 
   function fireWeapon() {
     const pl = G.player;
     const gun = G.char.gun;
+    if (pl.ammo <= 0) { dryFire(); return; }
     pl.fireCd = gun.rate;
     pl.bloom = Math.min(1, pl.bloom + (gun.pellets > 1 ? 0.3 : 0.12));
-    pl.recoil = Math.min(1, pl.recoil + 0.30);
-    pl.camShake = Math.min(0.35, pl.camShake + 0.045);
+    // 后坐：每发一个明显的"顶"，由 updatePlayer 里的弹簧缓慢回正
+    const kick = (FEEL.kick[G.char.id] || 0.03) * rand(0.9, 1.12);
+    pl.recoil = Math.min(1.8, pl.recoil + 1);
+    pl.recoilVis += kick;
+    pl.recoilDir = -pl.recoilDir;
+    pl.recoilSide += (FEEL.kickSide[G.char.id] || 0.01) * pl.recoilDir * rand(0.8, 1.2);
+    pl.camShake = Math.min(0.35, pl.camShake + FEEL.shakeShot);
+    // 连发音量递增：越打越"实"，停火后回落
+    pl.shotStreakT = 0.34;
+    pl.shotStreak = Math.min(FEEL.volMax, pl.shotStreak + FEEL.volStep);
     pl.shots++;
-    if (PG.audio) PG.audio.sfx(pl.bloom > 0.5 ? 'shot_alt' : 'shot', { vol: 0.55, rate: rand(0.94, 1.06), weapon: G.char.type });
+    if (PG.audio) PG.audio.sfx(pl.bloom > 0.5 ? 'shot_alt' : 'shot', { vol: 0.52 + pl.shotStreak, rate: rand(0.94, 1.06), weapon: G.char.type });
 
     let dmgMul = 1;
     let forcedCrit = false;
@@ -1003,13 +1179,19 @@
       fireProjectile(start, d, gun, dmgMul, false);
     }
     if (G.view) {
+      // 枪口焰：每次随机旋转/缩放，连发时不会是一团稳定的光斑
       G.view.flash.material.opacity = 1;
-      G.view.flash.scale.setScalar(rand(0.55, 0.8));
-      G.view.ringFx.material.opacity = 0.9;
+      const fs = rand(0.45, 0.85);
+      G.view.flash.scale.set(fs, fs, 1);
+      G.view.flash.material.rotation = rand(0, TAU);
+      G.view.ringFx.material.opacity = 0.95;
+      G.view.ringFx.scale.setScalar(rand(0.38, 0.56));
       if (G.view.buddy) G.view.buddy.userData.kick = 1;
     }
-    if (pl.ammo > 0) pl.ammo--;
-    if (pl.ammo <= 0 && !pl.reloading) startReload();
+    pl.flashT = FEEL.flashTime;
+    pl.ammo--;
+    // 打空：先留出空仓反馈窗口，再自动装填（updatePlayer 里计时）
+    if (pl.ammo <= 0 && !pl.reloading) pl.dryT = FEEL.dryDelay;
     if (PG.ui && PG.ui.setAmmoWarn) PG.ui.setAmmoWarn(pl.ammo <= Math.ceil(gun.ammoMax * 0.25));
   }
 
@@ -1181,6 +1363,8 @@
         pl.reloading = false;
         pl.ammo = G.char.gun.ammoMax;
         if (PG.audio) PG.audio.sfx('reload', { vol: 0.5, rate: 1.3 });
+        // 上膛完成的一下"卡榫"轻响
+        if (PG.audio) PG.audio.sfx('ui_click', { vol: 0.32, rate: 0.72 });
       }
     } else if (input.reload) {
       startReload();
@@ -1188,9 +1372,23 @@
     if (input.fire && !pl.reloading && pl.fireCd <= 0) fireWeapon();
     if (input.ult && pl.ultCd <= 0) doUlt();
 
-    pl.recoil = Math.max(0, pl.recoil - dt * 9);
+    // 后坐弹簧：视觉上抬与左右摆动各自独立回正（半隐式欧拉，dt 已钳在 0.05 以内）
+    const kS = FEEL.springK, cS = FEEL.springC;
+    pl.recoilVel += (-kS * pl.recoilVis - cS * pl.recoilVel) * dt;
+    pl.recoilVis += pl.recoilVel * dt;
+    pl.recoilSideVel += (-kS * pl.recoilSide - cS * pl.recoilSideVel) * dt;
+    pl.recoilSide += pl.recoilSideVel * dt;
+    pl.recoil = Math.max(0, pl.recoil - dt * FEEL.recoilDecay);
     pl.bloom = Math.max(0, pl.bloom - dt * 1.6);
     pl.camShake = Math.max(0, pl.camShake - dt * 1.8);
+    pl.flashT = Math.max(0, pl.flashT - dt);
+    pl.dryCd = Math.max(0, pl.dryCd - dt);
+    // 连发音量回落
+    if (pl.shotStreakT > 0) pl.shotStreakT -= dt;
+    else if (pl.shotStreak > 0) pl.shotStreak = Math.max(0, pl.shotStreak - dt * FEEL.volRelax);
+    // 空仓后延迟自动装填（外加一道兜底：任何情况下空仓都不能永久卡住）
+    if (pl.dryT > 0) pl.dryT -= dt;
+    if (pl.ammo <= 0 && !pl.reloading && pl.dryT <= 0) startReload();
     pl.strafeLean = lerp(pl.strafeLean, mx * 0.045, clamp(dt * 7, 0, 1));
     const moving = Math.hypot(pl.vel.x, pl.vel.z) > 0.5 && pl.onGround;
     pl.bobT += dt * (moving ? 9.5 : 3.2);
@@ -1208,44 +1406,97 @@
     if (pl.camShake > 0.001) { shakeX = rand(-1, 1) * pl.camShake * 0.12; shakeY = rand(-1, 1) * pl.camShake * 0.12; }
     cam.position.set(pl.pos.x + bobX + shakeX, pl.pos.y + pl.eye + bob + shakeY, pl.pos.z);
     cam.position.y += Math.sin(nowS() * 1.6) * 0.006;
-    const recoilPitch = pl.recoil * 0.055 + (pl.reloading ? -0.06 : 0);
+    const recoilPitch = pl.recoilVis + (pl.reloading ? -0.06 : 0);
     const hurtRoll = pl.hurtT > 0 ? Math.sin(pl.hurtT * 40) * pl.hurtT * 0.35 : 0;
-    cam.rotation.set(pl.pitch + recoilPitch, pl.yaw, pl.strafeLean + hurtRoll);
-    const targetFov = 78 + pl.bloom * 2 + pl.recoil * 3 + (pl.dashT > 0 ? 6 : 0);
+    cam.rotation.set(pl.pitch + recoilPitch, pl.yaw + pl.recoilSide, pl.strafeLean + hurtRoll);
+    const targetFov = 78 + pl.bloom * 2 + pl.recoil * 2.2 + (pl.dashT > 0 ? 6 : 0);
     cam.fov = lerp(cam.fov, targetFov, clamp(dt * 8, 0, 1));
     cam.updateProjectionMatrix();
   }
 
   // ============================ 波次 ============================
+  // ---- 无尽模式：轮次与数值曲线 ----
+  const isEndless = () => G.playMode === 'endless';
+  const roundOf = (waveIdx) => Math.floor(Math.max(0, waveIdx) / ENDLESS.wavesPerRound) + 1;
+
+  // 第 r 轮相对第 1 轮的倍率（r=1 恒为 1，越往后越难，全部封顶）
+  function endlessMul(r) {
+    const n = Math.max(0, (r || 1) - 1);
+    const cap = ENDLESS.cap;
+    return {
+      hp: Math.min(cap.hp, 1 + ENDLESS.hp * n),
+      dmg: Math.min(cap.dmg, 1 + ENDLESS.dmg * n),
+      spd: Math.min(cap.spd, 1 + ENDLESS.spd * n),
+      cd: Math.max(cap.cd, 1 - ENDLESS.cd * n),
+      drip: Math.max(cap.drip, 1 - ENDLESS.drip * n),
+      score: Math.min(cap.score, 1 + ENDLESS.score * n),
+    };
+  }
+
+  // 按波次生成阵容：普通模式沿用 WAVES；无尽模式复用 8 波模板 + 轮次加量 + 高阶妖物混入
+  function buildWave(idx) {
+    const base = WAVES[idx % WAVE_TOTAL];
+    if (!isEndless()) return base;
+    const r = roundOf(idx);
+    // BOSS 波：普通模式保留原样（队列里 1 只 + beginWave 显式 1 只）；无尽模式只留显式那只，
+    // 否则一轮会刷两只混沌、拿两份馈赠，难度曲线全乱
+    const list = base.list
+      .filter((pair) => !(base.boss && pair[0] === 'hundun'))
+      .map((pair) => [pair[0], pair[1]]);
+    if (!base.boss) {
+      const add = Math.min(ENDLESS.maxAdd, r - 1);
+      for (let i = 0; i < add; i++) {
+        const tier = ENDLESS.pool[Math.min(ENDLESS.pool.length - 1, Math.floor(r / 2))];
+        list.push([pick(tier), 1]);
+      }
+    } else if (r > 1) {
+      // BOSS 波：给混沌配几个随从，别让玩家站着白打
+      const n = Math.min(4, r - 1);
+      for (let i = 0; i < n; i++) list.push([pick(ENDLESS.pool[Math.min(ENDLESS.pool.length - 1, Math.floor(r / 2))]), 1]);
+    }
+    return {
+      name: base.name, tip: base.tip, boss: !!base.boss, list,
+      round: r, tier: isEndless() ? endlessMul(r) : null,
+    };
+  }
+
   function startWaves() {
     G.focus = null;
     G.waves = { index: -1, queue: [], spawnT: 0, drip: 0.6, between: 2.0, cleared: false, totalSpawned: 0 };
   }
 
   function beginWave(idx) {
-    // 防御：索引越界时直接进入胜利结算（正常流程由 BOSS 死亡触发）
-    if (!WAVES[idx]) {
+    // 防御：普通模式索引越界直接进入胜利结算；无尽模式永远不会越界（波次无限）
+    if (!isEndless() && !WAVES[idx]) {
       winGame();
       return;
     }
+    const w = buildWave(idx);
     G.waves.index = idx;
-    G.state.wave = Math.min(idx + 1, WAVE_TOTAL);
-    const w = WAVES[idx];
+    G.waves.waveDef = w;
+    G.round = w.round || roundOf(idx);
+    G.state.wave = isEndless() ? idx + 1 : Math.min(idx + 1, WAVE_TOTAL);
+    G.state.round = isEndless() ? G.round : 0;
+    G.state.waveTotal = isEndless() ? 0 : WAVE_TOTAL;
     G.waves.queue = [];
     for (const pair of w.list) for (let i = 0; i < pair[1]; i++) G.waves.queue.push(pair[0]);
-    G.waves.drip = w.boss ? 0.5 : 0.55;
+    G.waves.drip = (w.boss ? 0.5 : 0.55) * (w.tier ? w.tier.drip : 1);
     G.waves.spawnT = 1.1;
     G.waves.cleared = false;
     G.waves.totalSpawned = 0;
     G.state.boss = null;
     if (PG.audio) PG.audio.music(w.boss ? 'boss' : 'battle');
     if (PG.ui) {
-      if (PG.ui.banner) PG.ui.banner(w.boss ? '最终波 · ' + w.name : '第 ' + (idx + 1) + ' 波 · ' + w.name, w.boss ? '直面混沌' : '剩余妖物 ' + G.waves.queue.length, 2600);
+      const waveLabel = isEndless()
+        ? '第 ' + (idx + 1) + ' 波 · 第 ' + G.round + ' 轮'
+        : '第 ' + (idx + 1) + ' 波';
+      const title = w.boss ? (isEndless() ? '混沌再临' + ' · 第 ' + G.round + ' 轮' : '最终波 · ' + w.name) : waveLabel + ' · ' + w.name;
+      if (PG.ui.banner) PG.ui.banner(title, w.boss ? '直面混沌' : '剩余妖物 ' + G.waves.queue.length, 2600);
       if (PG.ui.subtitle) PG.ui.subtitle(w.boss ? '混沌' : G.char.partnerCn, w.tip, 4200);
       if (PG.ui.setObjectives) PG.ui.setObjectives([
-        { text: '清剿第 ' + (idx + 1) + ' 波妖物', done: false },
+        { text: isEndless() ? '清剿第 ' + (idx + 1) + ' 波妖物' : '清剿第 ' + (idx + 1) + ' 波妖物', done: false },
         { text: w.boss ? '击败混沌' : '守住山海祭坛', done: false },
-        { text: '击退全部 ' + WAVE_TOTAL + ' 波', done: false },
+        { text: isEndless() ? '一直坚守下去（第 ' + G.round + ' 轮）' : '击退全部 ' + WAVE_TOTAL + ' 波', done: false },
       ]);
     }
     if (PG.audio) PG.audio.sfx('wave', { vol: 0.8 });
@@ -1257,9 +1508,11 @@
         pl.reloading = false;
         if (PG.ui && PG.ui.toast) PG.ui.toast('山灵馈赠：体力与能量已充满', 2400);
       }
-      const bossHp = Math.round(ENEMIES.hundun.hp * G.diff.bossHp);
+      const mul = w.tier ? w.tier.hp : 1;
+      const bossHp = Math.round(ENEMIES.hundun.hp * G.diff.bossHp * mul);
       spawnEnemyAt('hundun', 0, -24);
-      G.state.boss = { name: '混沌', hp: bossHp, hpMax: bossHp };
+      G.state.boss = { name: isEndless() ? '混沌 · 第 ' + G.round + ' 轮' : '混沌', hp: bossHp, hpMax: bossHp };
+      // 注：G.round 与 roundOf(G.waves.index) 在本波内恒等，HUD 两条路径显示一致
     }
   }
 
@@ -1323,7 +1576,9 @@
     // 滴灌式刷怪
     if (w.queue.length > 0) {
       w.spawnT -= dt;
-      const maxAlive = Math.min(G.diff.maxAlive, 4 + Math.ceil(w.index * 1.1));
+      const maxAlive = isEndless()
+        ? Math.min(ENDLESS.maxAliveCap, G.diff.maxAlive + Math.min(4, G.round - 1))
+        : Math.min(G.diff.maxAlive, 4 + Math.ceil(w.index * 1.1));
       if (w.spawnT <= 0 && alive < maxAlive) {
         const id = w.queue.pop();
         // 从玩家正前方扇区刷怪：悠然 180° / 标准 240° / 挑战 360°
@@ -1347,7 +1602,8 @@
     // 本波清空
     if (!w.cleared && alive === 0) {
       w.cleared = true;
-      if (w.index >= WAVES.length - 1) return; // BOSS 波由 winGame 接管
+      // 普通模式最后一波由 winGame 接管；无尽模式永远继续下一波
+      if (!isEndless() && w.index >= WAVES.length - 1) return;
       if (G.state.boss) return;
       const pl = G.player;
       const heal = G.diff.waveHeal;
@@ -1449,7 +1705,9 @@
     }
     PG.ui.hud({
       hp: Math.ceil(pl.hp), hpMax: pl.hpMax,
-      wave: Math.max(1, Math.min(WAVE_TOTAL, G.state.wave)), waveTotal: WAVE_TOTAL,
+      wave: isEndless() ? Math.max(1, G.state.wave) : Math.max(1, Math.min(WAVE_TOTAL, G.state.wave)),
+      waveTotal: isEndless() ? 0 : WAVE_TOTAL,
+      mode: G.playMode, round: isEndless() ? roundOf(G.waves ? G.waves.index : 0) : 0, gift: G.giftLv,
       enemiesLeft: aliveCount() + (G.waves ? G.waves.queue.length : 0),
       score: G.state.score, combo: G.state.combo, comboMax: G.state.comboMax,
       ammo: pl.ammo, ammoMax: G.char.gun.ammoMax, reserve: 0,
@@ -1520,6 +1778,15 @@
     G.state.comboT = 0;
     G.state.time = 0;
     G.state.boss = null;
+    G.state.newBest = false;
+    // 模式相关的每局状态
+    G.round = 1;
+    G.state.round = 0;
+    G.state.waveTotal = isEndless() ? 0 : WAVE_TOTAL;
+    G.giftLv = 0;
+    G.gift = { dmg: 1, spd: 1, reload: 1, hp: 1 };
+    G.hitstop = 0;
+    if (isEndless()) loadBest();
     enemyIdSeq = 1;
     G.player = makePlayer(char);
     G.player.yaw = 0;
@@ -1565,10 +1832,22 @@
     const swayX = Math.sin(pl.bobT * 0.5) * (pl.bobAmt || 0) * 1.2;
     const swayY = Math.sin(pl.bobT) * (pl.bobAmt || 0) * 0.8;
     const base = v.basePos;
+    // 视觉后坐（rad）直接带动视模：上抬 + 后退，比原来的 recoil 标量更有"顶手"感
+    const kickVis = pl.recoilVis;
+    // 换弹三段式：下沉弃弹 → 停顿翻转 → 复位推弹
+    let reloadPose = 0;
+    if (pl.reloading) {
+      const kk = clamp(1 - pl.reloadT / Math.max(0.01, G.char.gun.reload), 0, 1);
+      reloadPose = kk < 0.34
+        ? Math.sin((kk / 0.34) * Math.PI * 0.5) * 0.62
+        : kk < 0.72
+          ? 0.62 - ((kk - 0.34) / 0.38) * 0.09
+          : (1 - (kk - 0.72) / 0.28) * 0.53;
+    }
     v.root.position.x = lerp(v.root.position.x, base.x + swayX, clamp(dt * 12, 0, 1));
-    v.root.position.y = lerp(v.root.position.y, base.y + swayY - pl.recoil * 0.02, clamp(dt * 12, 0, 1));
-    v.root.position.z = lerp(v.root.position.z, base.z + pl.recoil * 0.06, clamp(dt * 14, 0, 1));
-    v.root.rotation.x = lerp(v.root.rotation.x, 0.02 + pl.recoil * 0.16 + (pl.reloading ? Math.sin((1 - pl.reloadT / G.char.gun.reload) * Math.PI) * 0.5 : 0), clamp(dt * 10, 0, 1));
+    v.root.position.y = lerp(v.root.position.y, base.y + swayY - pl.recoil * 0.012 - kickVis * 0.55, clamp(dt * 12, 0, 1));
+    v.root.position.z = lerp(v.root.position.z, base.z + pl.recoil * 0.05 + kickVis * 1.15, clamp(dt * 14, 0, 1));
+    v.root.rotation.x = lerp(v.root.rotation.x, 0.02 + pl.recoil * 0.1 + kickVis * 3.0 + reloadPose, clamp(dt * 10, 0, 1));
     v.root.rotation.z = lerp(v.root.rotation.z, -swayX * 0.6, clamp(dt * 8, 0, 1));
     v.root.rotation.y = lerp(v.root.rotation.y, 0.34 + swayX * 0.5, clamp(dt * 8, 0, 1));
     v.flash.material.opacity = Math.max(0, v.flash.material.opacity - dt * 9);
@@ -1585,20 +1864,29 @@
     v.core.material.emissiveIntensity = 0.2 + k * 0.8;
   }
 
+  // 命中顿帧：只压缩"世界"时间，镜头 / 准星 / HUD 仍走真实 dt，避免操作发黏
+  function hitstop(kind) {
+    const d = FEEL.hitstop[kind] || 0;
+    if (d <= 0) return;
+    G.hitstop = Math.min(FEEL.hitstopMax, Math.max(G.hitstop, d));
+  }
+
   function update(dt, input) {
     if (G.state.mode !== 'playing') { updateFx(dt * 0.25); return; }
+    if (G.hitstop > 0) G.hitstop = Math.max(0, G.hitstop - dt);
+    const wdt = dt * (G.hitstop > 0 ? FEEL.hitstopScale : 1);
     G.state.time += dt;
     if (G.state.comboT > 0) {
       G.state.comboT -= dt;
       if (G.state.comboT <= 0) G.state.combo = 0;
     }
     updatePlayer(dt, input || {});
-    updateProjectiles(dt);
-    for (const e of G.enemies.slice()) updateEnemy(e, dt, G.state.time);
-    updatePending(dt);
-    updateWaves(dt);
+    updateProjectiles(wdt);
+    for (const e of G.enemies.slice()) updateEnemy(e, wdt, G.state.time);
+    updatePending(wdt);
+    updateWaves(wdt);
     updateFocus(dt);
-    updateFx(dt);
+    updateFx(wdt);
     applyCamera(dt);
     updateViewmodel(dt);
     pushHud(dt);
@@ -1611,11 +1899,17 @@
     const pl = G.player;
     if (pl && G.char) {
       const ratio = pl.hpMax > 0 ? pl.hp / pl.hpMax : 1;
-      pl.hpMax = Math.round(G.char.hp * G.diff.playerHp);
+      pl.hpMax = Math.round(G.char.hp * G.diff.playerHp * (G.gift ? G.gift.hp : 1));
       pl.hp = clamp(ratio * pl.hpMax, 1, pl.hpMax);
     }
     return G.diff;
   }
+  function setMode(id) {
+    G.playMode = MODES[id] ? id : MODE_DEFAULT;
+    if (isEndless()) loadBest();
+    return G.playMode;
+  }
+
   function setSensitivity(v) {
     const n = Number(v);
     G.sens = clamp(isFinite(n) && n > 0 ? n : 1, 0.4, 2);
@@ -1623,6 +1917,11 @@
   }
   function rankFor(score, win) {
     const mul = G.diff.scoreMul;
+    // 无尽没有"通关"，按抵达波次给评价
+    if (isEndless()) {
+      const w = G.state.wave || 0;
+      return w >= 25 ? 'S' : w >= 16 ? 'A' : w >= 9 ? 'B' : w >= 5 ? 'C' : 'D';
+    }
     if (!win) return score > 8000 * mul ? 'B' : score > 4000 * mul ? 'C' : 'D';
     return score > 16000 * mul ? 'S' : score > 11000 * mul ? 'A' : 'B';
   }
@@ -1637,10 +1936,34 @@
   PG.game = {
     CHARS, ENEMIES, WAVES, WAVE_TOTAL,
     DIFFS, DIFF_ORDER, DIFF_DEFAULT,
+    MODES, MODE_ORDER, MODE_DEFAULT, ENDLESS,
     init, start, pause, resume, stop, update, winGame,
-    setDifficulty, setSensitivity, rankFor,
+    setDifficulty, setSensitivity, rankFor, setMode, loadBest,
+    getBest() { return { wave: G.best.wave, score: G.best.score }; },
     // 调试/QA 用（仅通过 URL 参数或控制台开启，不影响正常玩法）
     setGod(v) { G.god = !!v; },
+    // QA 用：走真实受击链路结束一局（验证结算与纪录写入）
+    killPlayer() {
+      if (!G.player || G.player.dead) return false;
+      G.god = false;
+      G.player.invuln = 0;
+      G.player.shieldT = 0;
+      hurtPlayer(9999, G.player.pos.clone().setY(1.0));
+      return true;
+    },
+    // 直接跳到指定波次（QA 用：无尽模式的轮次/难度曲线难以靠真打覆盖）
+    jumpWave(idx) {
+      if (!G.waves || !G.player) return -1;
+      for (const e of G.enemies.slice()) {
+        if (e.aura && e.aura.parent) e.aura.parent.remove(e.aura);
+        if (e.group && e.group.parent) e.group.parent.remove(e.group);
+      }
+      G.enemies.length = 0;
+      for (const p of G.pending) { if (p.ring && p.ring.parent) p.ring.parent.remove(p.ring); }
+      G.pending.length = 0;
+      beginWave(Math.max(0, Math.min(999, Math.round(idx))));
+      return G.state.wave;
+    },
     setDmgMul(v) { G.dmgMul = v || 1; },
     getDebug() {
       const pl = G.player;
@@ -1662,6 +1985,10 @@
     get enemies() { return G.enemies; },
     get difficulty() { return G.diff; },
     get difficultyId() { return G.diffId; },
+    get mode() { return G.playMode; },
+    get modeInfo() { return MODES[G.playMode] || MODES.normal; },
+    get round() { return G.round; },
+    get giftLv() { return G.giftLv; },
     get sensitivity() { return G.sens; },
     get focusEnemy() { return G.focus; },
     set onEnd(fn) { G.onEnd = fn; },
