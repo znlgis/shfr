@@ -1,0 +1,123 @@
+# 交付物门禁：两段式
+#   static  —— 纯 Node，不需要浏览器：构建 + 解压器 fuzz + 静态契约 + Toy 规则
+#   browser —— 真跑无头 Chrome：运行时契约 + 交付物黑盒 + 整局自动对局
+#
+# 为什么拆两段：browser 段要起 Chrome、跑一局游戏，比 static 慢一个数量级；
+# 拆开后「改了文档/构建脚本」这类改动也能快速拿到反馈，而 WebGL 相关的问题
+# 只会在 browser 段暴露 —— 所以两段都必须绿才算通过。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static:
+    name: 静态门禁（构建 / 解压器 / 契约 / Toy）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 校验 Node 版本满足 engines
+        run: node -e "const v=+process.versions.node.split('.')[0];if(v<22){console.error('需要 Node >=22，当前 '+process.version);process.exit(1)}console.log('node '+process.version)"
+
+      # 静态契约里有「产物体积 <= 1.1MB」断言，解压器测试也要读真实载荷，
+      # 所以必须先构建。dist/ 在 .gitignore 里，CI 不能指望仓库自带。
+      - name: 构建三套产物
+        run: npm run build:all
+
+      - name: 解压器 fuzz + 载荷保真
+        run: npm run test:unit
+
+      - name: 静态契约
+        run: npm run test:contract
+
+      - name: Toy 发布规则
+        run: node scripts/check-toy.mjs
+
+      - name: 体积汇总
+        if: always()
+        run: |
+          ls -l dist/ || true
+          node -e "
+            const fs = require('fs');
+            const f = 'dist/山海森之突袭_V1.html';
+            const b = fs.statSync(f).size;
+            console.log('单文件交付物: ' + b + ' B (预算 1100000)');
+          " || true
+
+  browser:
+    name: 浏览器门禁（运行时契约 / 交付物 / 对局）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 定位 Chrome
+        id: chrome
+        run: |
+          set -euo pipefail
+          for p in /usr/bin/google-chrome /usr/bin/google-chrome-stable /opt/google/chrome/chrome /usr/bin/chromium /usr/bin/chromium-browser; do
+            if [ -x "$p" ]; then
+              echo "CHROME_PATH=$p" >> "$GITHUB_ENV"
+              echo "found=$p"
+              exit 0
+            fi
+          done
+          echo "镜像里没有预装 Chrome，改用 setup-chrome"
+          echo "found=" >> "$GITHUB_OUTPUT"
+
+      - name: 安装 Chrome（镜像未预装时）
+        if: steps.chrome.outputs.found == ''
+        uses: browser-actions/setup-chrome@v1
+        id: setupchrome
+
+      - name: 导出 CHROME_PATH（setup-chrome 分支）
+        if: steps.chrome.outputs.found == ''
+        run: echo "CHROME_PATH=${{ steps.setupchrome.outputs.chrome-path }}" >> "$GITHUB_ENV"
+
+      - name: 确认浏览器可用
+        run: |
+          set -euo pipefail
+          test -x "$CHROME_PATH" || { echo "CHROME_PATH 不可执行: $CHROME_PATH"; exit 1; }
+          echo "browser: $CHROME_PATH"
+          "$CHROME_PATH" --version
+
+      - name: 构建交付物
+        run: npm run build:all
+
+      - name: 运行时契约（361 条）
+        run: npm run test:browser
+
+      - name: 交付物黑盒（原生解压 + 纯 JS 回退）
+        run: npm run test:artifact
+
+      - name: 整局自动对局
+        run: npm run test:playtest
+
+      - name: 上传验收报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports-${{ github.run_attempt }}
+          path: |
+            _shots/playtest.json
+            _shots/contract.json
+          if-no-files-found: warn
+          retention-days: 7
