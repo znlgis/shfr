@@ -25,9 +25,9 @@ jobs:
     name: 静态门禁（构建 / 解压器 / 契约 / Toy）
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
 
@@ -63,9 +63,9 @@ jobs:
     name: 浏览器门禁（运行时契约 / 交付物 / 对局）
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
 
@@ -85,7 +85,7 @@ jobs:
 
       - name: 安装 Chrome（镜像未预装时）
         if: steps.chrome.outputs.found == ''
-        uses: browser-actions/setup-chrome@v1
+        uses: browser-actions/setup-chrome@v2
         id: setupchrome
 
       - name: 导出 CHROME_PATH（setup-chrome 分支）
@@ -113,7 +113,7 @@ jobs:
 
       - name: 上传验收报告
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: reports-${{ github.run_attempt }}
           path: |
