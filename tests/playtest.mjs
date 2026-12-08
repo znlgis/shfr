@@ -696,6 +696,9 @@ async function main() {
     '--use-angle=swiftshader',
     '--enable-unsafe-swiftshader',
     '--hide-scrollbars',
+    // CI 的 Linux 容器 /dev/shm 往往只有 64MB，Chrome 会整页崩掉
+    '--disable-dev-shm-usage',
+    '--no-sandbox',
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-extensions',

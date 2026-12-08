@@ -2,6 +2,10 @@
 
 > 所有 Agent 动手前必读。本文件定义全部命名、id、配色、文案与跨文件接口。
 > 本作已整体改为中国神话题材：交付物（src / tests / docs / dist / README / package.json）中**不得出现旧 IP 的物种名、角色名、作品名与英文 id**（旧内容对照可查 git 历史提交）。
+> 词表由 `tests/contract-static.mjs` 的 c 组断言逐词扫描 src / docs / README / build.mjs，命中即失败；
+> 加词请改这一行（它是机检真源，不是说明文字）。
+>
+> 禁用词：PIKACHU BULBASAUR CHARMANDER SQUIRTLE MEWTWO GENGAR SNORLAX PSYDUCK ONIX PIDGEY ODDISH MEOWTH BEEDRILL CATERPIE WEEDLE GASTLY JIGGLYPUFF SCYTHER 皮卡丘 妙蛙种子 小火龙 杰尼龟 超梦 耿鬼 卡比兽 可达鸭 大岩蛇 波波 走路草 喵喵 大针蜂 绿毛虫 独角虫 胖丁 鬼斯 飞天螳螂 宝可梦
 > 内部技术 id `t_bolt / t_leaf / t_ember / t_tide` 保留不变，它们只是"技能槽位"的技术编号，不含 IP 含义；但界面文案一律用行者名。
 
 ---
