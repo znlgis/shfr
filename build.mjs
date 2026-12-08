@@ -9,11 +9,15 @@
 //   node build.mjs --dir --out-dir=build/site
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
 const dev = argv.includes('--dev');
+// --no-compress：单文件版回到「three/JS/CSS 全部明文内联」的老形态。
+// 排错用（压缩链路本身出问题时，先用它确认是内容坏了还是解压坏了），默认不走。
+const noCompress = argv.includes('--no-compress');
 const dirMode = argv.includes('--dir');
 const toyMode = argv.includes('--toy');
 const allMode = argv.includes('--all');
@@ -118,7 +122,58 @@ function artInlineScript(files) {
 const ART_SCRIPT_DIR = '<script>window.__PG_ART__={"base":"./assets/art/"};</script>\n';
 
 // ---------------------------------------------------------------------------
-// 单文件产物（保持原有行为与字节完全一致）
+// 单文件版自解压：three + 业务 JS + CSS 一起 deflate，再 base64 内联。
+//   · 明文字节 1,283,568 -> deflate 345,757 -> base64 461,012（-64%）
+//   · 解压/注入逻辑在 boot/inflate.js + boot/loader.js，两个都是纯 JS、无依赖
+//   · 运行期先试原生 DecompressionStream('deflate-raw')，老浏览器退回纯 JS inflate
+// ---------------------------------------------------------------------------
+const BOOT_FILES = ['boot/inflate.js', 'boot/loader.js'];
+let payloadStats = null;
+
+function bootScript() {
+  let js = '';
+  for (const f of BOOT_FILES) {
+    const p = path.join(root, f);
+    if (!fs.existsSync(p)) throw new Error('[build] 缺少启动器文件 ' + f);
+    js += '\n/* ==== ' + f + ' ==== */\n' + read(f);
+  }
+  // 启动器本身也内联在页面里，兜住万一出现的 </script
+  return js.replace(/<\/script/gi, '<\\/script');
+}
+
+function encodePayload(css) {
+  const body = JSON.stringify({ js: threeSrc + '\n' + buildJs(false), css });
+  const packed = zlib.deflateRawSync(Buffer.from(body, 'utf8'), { level: 9 });
+  const b64 = packed.toString('base64');
+  return { plain: Buffer.byteLength(body, 'utf8'), packed: packed.length, b64, b64Bytes: b64.length };
+}
+
+// 启动屏的「首帧」样式：解压完成前页面只有这一小段 CSS，保证不白屏。
+// 与 70-ui.css 里的 #boot 规则同源，注入正式 CSS 后被覆盖，不需要长期同步。
+const BOOT_CSS = [
+  ':root{--sh-gold:#e8b33a;--sh-cinnabar:#d0432e;--sh-orange:#f09b3c;',
+  "--ui-font:'PingFang SC','Microsoft YaHei','YouYuan','幼圆',system-ui,sans-serif}",
+  '*{box-sizing:border-box}html,body{height:100%}',
+  'body{margin:0;overflow:hidden;font-family:var(--ui-font);',
+  'background:radial-gradient(circle at 30% 20%,#fff7dc,#f6efdd 42%,#e8f0d9 100%)}',
+  '#boot{position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;',
+  'align-items:center;justify-content:center;gap:clamp(14px,2.4vh,26px)}',
+  '.boot-mark{font:900 clamp(46px,7.4vw,96px)/1 var(--ui-font);letter-spacing:.14em;',
+  'text-indent:.14em;color:var(--sh-gold);-webkit-text-stroke:clamp(5px,.72vw,10px) var(--sh-cinnabar);',
+  'paint-order:stroke fill}',
+  '.boot-sub{min-height:1.5em;font-size:clamp(13px,1.3vw,16px);font-weight:800;',
+  'letter-spacing:.22em;text-indent:.22em;color:rgba(36,49,63,.62)}',
+  '.boot-bar{width:min(360px,64vw);height:15px;border-radius:999px;background:#fff;',
+  'border:3px solid var(--sh-gold);box-shadow:inset 0 2px 6px rgba(36,49,63,.16)}',
+  '.boot-bar>i{display:block;width:0;height:100%;border-radius:999px;',
+  'background:linear-gradient(90deg,#f6d97e,var(--sh-gold) 52%,var(--sh-orange))}',
+  '#fatal{display:none}',
+].join('');
+
+// ---------------------------------------------------------------------------
+// 单文件产物
+//   压缩模式（默认）：启动屏关键 CSS 内联 + base64 压缩载荷 + 启动器
+//   明文模式（--no-compress）：three/JS/CSS 全部原样内联，用于排错
 // ---------------------------------------------------------------------------
 function buildSingle(outFile) {
   const css = buildCss();
@@ -129,11 +184,18 @@ function buildSingle(outFile) {
         const p = path.join(root, 'src', f);
         return fs.existsSync(p) ? '<script src="src/' + f + '"></script>' : '';
       }).filter(Boolean).join('\n');
-  } else {
+  } else if (noCompress) {
     // 注意：必须用函数式替换。three.min.js 压缩代码里含 "$&" 这类序列，
     // 若直接作为替换字符串会被 String.replace 当作特殊模式改写（会破坏 three.js 源码）。
     const threeSafe = threeSrc.replace(/<\/script/gi, '<\\/script');
     body = '<script>\n' + threeSafe + '\n</script>\n<script>\n' + buildJs(true) + '\n</script>';
+  } else {
+    const payload = encodePayload(css);
+    payloadStats = payload;
+    // type="text/plain" 的 script 不会被解析执行，内容是纯 base64（不含 '<'），
+    // 因此不需要转义 '</script'。大段文本用 textContent 读回，不经过 HTML 实体解析。
+    body = '<script type="text/plain" id="pg-zip">' + payload.b64 + '</script>\n' +
+      '<script>\n' + bootScript() + '\n</script>';
   }
 
   // 贴图内联脚本要排在业务脚本之前（35-art.js 只在加载时读一次 window.__PG_ART__）
@@ -147,14 +209,24 @@ function buildSingle(outFile) {
     console.warn('[build] 提示：读取 AI 美术素材失败，单文件版将回退程序化手绘', e);
   }
 
+  const cssBlock = (dev || noCompress)
+    ? '<style>' + css + '\n</style>'
+    : '<style>' + BOOT_CSS + '</style>';      // 压缩模式：先上启动屏样式，正式 CSS 由启动器注入
   let html = template
-    .replace('<!--CSS-->', () => '<style>' + css + '\n</style>')
+    .replace('<!--CSS-->', () => cssBlock)
     .replace('<!--BODY-->', () => artScript + body);
   html = title(html);
 
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
   fs.writeFileSync(outFile, html, 'utf8');
-  console.log('built ' + path.relative(root, outFile) + '  ' + kb(html.length) + ' KB  (' + (dev ? 'dev' : 'single-file') + ')');
+  const tag = dev ? 'dev' : (noCompress ? 'single-file, 未压缩' : 'single-file, 自解压');
+  // 交付物按「磁盘字节」算，不是 JS 字符串长度（中文一个字一个 length 单位、三个字节）
+  const bytes = Buffer.byteLength(html, 'utf8');
+  console.log('built ' + path.relative(root, outFile) + '  ' + kb(bytes) + ' KB / ' + bytes + ' B  (' + tag + ')');
+  if (payloadStats) {
+    console.log('  payload 明文 ' + kb(payloadStats.plain) + ' KB -> deflate ' + kb(payloadStats.packed) +
+      ' KB -> base64 ' + kb(payloadStats.b64Bytes) + ' KB');
+  }
 }
 
 // ---------------------------------------------------------------------------

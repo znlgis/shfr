@@ -28,17 +28,29 @@ PORTRAITS = ['t_bolt','t_leaf','t_ember','t_tide']
 
 # 手选：夔牛取第三次重绘（单足无角）
 PICK = {'kui': 'icon_kui-3.png'}
+
+# 输出档位按「实际渲染像素」定，不按原图定（单文件版这些字节要 base64 内联，
+# 多出来的像素会以 4/3 倍体积原样背负，见 build.mjs 的体积预算）。
+#   图标：HUD / 选角卡片最大以 128 CSS px 渲染，DPR 2 需要 256 物理像素 —— 正好 256。
+#   头像：选角大立绘以 256 CSS px 渲染，DPR 2 需要 512 物理像素 —— 正好 512。
+# 因此这里**不降分辨率**，只把有损质量从 86 调到 74：86 档多出来的 12 万字节全是
+# 人眼在 128/256 px 下分辨不出的高频细节，属于纯浪费。
 ICON_SIZE = 256
 PORT_SIZE = 512
+ICON_Q = 74
+PORT_Q = 74
 
 # B 档界面插画: (源文件, 输出 id, 目标宽, 目标高, 质量, 遮罩)
 #   遮罩: None=不透明；'ellipse'=椭圆径向淡出（标题光晕，避免整屏压暗）；
 #         'circle'=圆形淡出（S 光环，避免方形底把卡片盖住）
 #   两张叠加类插画都必须带 alpha，否则会盖住界面内容
+#   渲染尺寸（70-ui.css）：标题光晕是 62% 屏高的半透明背景层（opacity .5 + 蒙版淡出），
+#   1280 宽下约 1280x390 的可见区；S 光环 contain 在评级区、约 340 px。原来给的 1440x900 / 520x520
+#   都超出了可见像素，降一档肉眼无差。
 EXTRAS = [
-    ('bg_title_glow.png', 'bg_title_glow', 1440, 900, 74, 'ellipse'),
-    ('bg_card_texture.png', 'bg_card_texture', 640, 640, 74, None),
-    ('bg_rank_s.png', 'bg_rank_s', 520, 520, 80, 'circle'),
+    ('bg_title_glow.png', 'bg_title_glow', 1024, 640, 74, 'ellipse'),
+    ('bg_card_texture.png', 'bg_card_texture', 512, 512, 74, None),
+    ('bg_rank_s.png', 'bg_rank_s', 384, 384, 74, 'circle'),
 ]
 
 def load(path):
@@ -112,13 +124,13 @@ for cid in ICONS:
     src = PICK.get(cid, 'icon_' + cid + '.png')
     im = shrink(load(os.path.join(RAW, src)), ICON_SIZE)
     out = os.path.join(OUT, cid + '.webp')
-    save_webp(im, out, 86)
+    save_webp(im, out, ICON_Q)
     sizes[cid] = os.path.getsize(out)
     tiles.append(im)
 for tid in PORTRAITS:
     im = shrink(load(os.path.join(RAW, 'portrait_' + tid + '.png')), PORT_SIZE)
     out = os.path.join(OUT, tid + '.webp')
-    save_webp(im, out, 86)
+    save_webp(im, out, PORT_Q)
     sizes[tid] = os.path.getsize(out)
     tiles.append(im.resize((170, 170), Image.LANCZOS))
 
