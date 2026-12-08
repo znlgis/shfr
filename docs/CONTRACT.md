@@ -6,7 +6,13 @@
 
 ## 1. 构建方式
 
-源码分模块写在 `./src/`，由 `node build.mjs` 拼成单文件交付物（three.min.js 内联 + CSS 内联 + 按顺序内联 JS）。
+源码分模块写在 `./src/`，由 `node build.mjs` 拼成单文件交付物。
+单文件版默认**自解压**：three.min.js + 全部 JS + 两份 CSS 先按顺序拼成一份 JSON，
+deflate 压缩再 base64 内联到 `<script type="text/plain" id="pg-zip">`，
+启动时由 `boot/inflate.js` + `boot/loader.js` 解回来并注入（优先原生 `DecompressionStream`，
+老浏览器退回纯 JS inflate）。明文 1.32 MB → 载荷 450 KB，交付物体积因此 ≤ 1.10 MB。
+排错时用 `node build.mjs --no-compress` 回到「全部明文内联」的老形态。
+
 另外 `node build.mjs --dev` 会生成 `./dev.html`（用 <script src> 引用各模块，改完刷新即见，调试用）。
 
 构建顺序（不可改）：
@@ -151,7 +157,17 @@ node build.mjs --dev
 
 ## 6. 验收
 
-Lead 集成后跑整局自动验收 + 截图；交付物必须：双击打开即显示标题界面 → 选行者 → 进入古林 → 能移动射击 → 妖物来袭 → 有 HUD/音效 → 死亡/胜利结算 → 可重开。全仓禁用词 0 次（见 MYTHOLOGY.md 顶部清单）。
+一条命令：`npm test`（任一项失败即以非 0 退出，禁止 skip、禁止「环境不支持就静默通过」）。
+
+| 命令 | 覆盖 | 约耗时 |
+|---|---|---|
+| `npm run test:unit` | 解压器 fuzz（三类 deflate 块 × 9 档位 × 100 组随机，与 zlib 逐字节比对）、单文件产物载荷保真、体积预算、禁用原语 | ~2s |
+| `npm run test:contract` | 34 条静态契约：构建顺序 / 模块覆盖 / 禁用词 / 18 异兽 + 4 行者 id / 25 张美术齐备 / 24 个 sfx 名 / 无 ES module 语法 / 无安全原语 / 体积预算 / package.json 元信息 | ~1s |
+| `npm run test:artifact` | 交付物黑盒：载荷摘除、CSS 注入、JS 执行、启动屏收起、标题界面渲染、0 JS 错误 —— **原生解压与纯 JS 回退两条路径各跑一遍** | ~30s |
+| `npm run test:playtest` | 整局自动对局（无头 Edge + CDP），38 项检查（20 硬 + 18 软），硬性 0 失败 | ~2min |
+| `npm run test:mutate` | 变异测试：注入 22 处真实故障，要求**每一处都被抓住**，证明上面几条断言不是空的 | ~6min |
+
+交付物必须：双击打开即显示标题界面 → 选行者 → 进入古林 → 能移动射击 → 妖物来袭 → 有 HUD/音效 → 死亡/胜利结算 → 可重开。全仓禁用词 0 次（见 MYTHOLOGY.md 顶部清单）。
 
 ## 7. 世界观与设计（摘要）
 

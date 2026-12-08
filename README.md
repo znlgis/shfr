@@ -9,7 +9,7 @@
 
 ## 直接游玩
 
-构建产物不入库，先跑一次构建（Node 22+，无第三方依赖），再双击打开 **`dist/山海森之突袭_V1.html`** 即可（约 1.2 MB，浏览器需支持 WebGL）：
+构建产物不入库，先跑一次构建（Node 22+，无第三方依赖），再双击打开 **`dist/山海森之突袭_V1.html`** 即可（约 1013 KB，浏览器需支持 WebGL）：
 
 ```bash
 npm run build:all   # 一次产出单文件版 + 目录版 + Toy 上传包
@@ -107,7 +107,7 @@ HUD 在无尽模式下显示 `第 N 波 · 第 R 轮`，并在击败混沌后显
 
 ## 技术要点
 
-- **双产物构建**：`node build.mjs` 把 three.js、10 个 JS 模块、2 个 CSS 合并成单文件 `dist/*.html`；`node build.mjs --dir` 生成目录版 `dist/web/`（`index.html` + `assets/{app.css,app.js,three.min.js}`）；`node build.mjs --all` 一次产出两套。`node build.mjs --dev` 生成用 `<script src>` 分文件加载的 `dev.html`，改完刷新即可调试。
+- **自解压单文件**：`node build.mjs` 把 three.js、10 个 JS 模块、2 个 CSS 拼成一份载荷，deflate 后 base64 内联到页面里，启动时由 `boot/` 下的解压器还原并注入（优先原生 `DecompressionStream`，老浏览器退回纯 JS inflate，两条路径都有测试）。明文 1.32 MB → 载荷 450 KB，交付物从 2.18 MB 降到 **1.04 MB（−52.5%）**，双击即玩、离线可用不变。排错用 `--no-compress` 回到全明文内联；`node build.mjs --dir` 生成目录版 `dist/web/`（`index.html` + `assets/{app.css,app.js,three.min.js}`）；`node build.mjs --all` 一次产出两套。`node build.mjs --dev` 生成用 `<script src>` 分文件加载的 `dev.html`，改完刷新即可调试。
 - **3D 全程序化 + 卡通渲染 + 2D AI 贴图**：18 只山海异兽 / 4 位行者由几何体拼装成模型并顶点色合批（单模型平均 7 draw call），配 **MeshToonMaterial 四阶卡通材质 + inverted-hull 细墨线描边**（描边复用本体几何、零额外显存，每模型最多给 4 个主要节点挂载以压住 draw call），古林由 InstancedMesh 承载 5200 草 / 589 花 / 46 蘑菇等。`?mat=classic` 可切回原 PBR 材质做对比。2D 图标（18）、行者头像（4）与 3 张界面插画（标题光晕 / 卡片宣纸纹 / S 评价金云环）是千问生成的国风厚涂素材，构建时压成 WebP：单文件版 base64 内联（+约 780KB，仍双击即玩），目录版/Toy 包放 `assets/art/` 走相对路径。叠加用的两张插画在构建期加了径向 alpha 遮罩（否则方形底会盖住界面）。贴图加载失败、超时或断网缺失时，`35-art.js` 自动回退到原来的 Canvas2D 程序化绘制与纯 CSS 渐变，不影响开机。
 - **程序化音频**：WebAudio 合成 24 种音效 + 6 套循环音乐（标题 / 古林 / 战斗 / BOSS / 胜利 / 失败），支持静音、音量、菜单压低。
 - **性能**：1280×800 集成场景 draw call ≈ 87（主场景 66 + 武器层 21），场景三角形约 67.5 万，真实 GPU 下约 95fps。
@@ -117,7 +117,10 @@ HUD 在无尽模式下显示 `第 N 波 · 第 R 轮`，并在击败混沌后显
 ```
 .
 ├── build.mjs              构建脚本（单文件 / 目录版 / dev 三种产物）
-├── package.json           npm scripts（build / dev / test / shot）
+├── package.json           npm scripts（build / dev / test / test:mutate / shot）
+├── boot/
+│   ├── inflate.js         纯 JS inflate + base64（RFC 1951，老浏览器回退路径）
+│   └── loader.js          启动器：解压 → 注入 <style>/<script>（不经动态求值）
 ├── src/
 │   ├── index.html         页面壳（占位符注入 CSS/JS）
 │   ├── 10-audio.js        PG.audio  程序化音效与音乐
@@ -139,7 +142,14 @@ HUD 在无尽模式下显示 `第 N 波 · 第 R 轮`，并在击败混沌后显
 │   ├── contact-sheet.png  图标头像总览
 │   └── contact-sheet-b.png 界面插画总览（raw/、raw-b/ 原图不入库）
 ├── tests/
-│   ├── playtest.mjs       无头 Edge 自动对局验收（25 项检查）
+│   ├── playtest.mjs       无头 Edge 自动对局验收（38 项检查，其中 20 项硬性）
+│   ├── contract-static.mjs  36 条静态契约（构建顺序/清单/禁用词/安全原语/体积）
+│   ├── contract-browser.mjs 361 条运行时契约（18+4 模型/美术/sfx/6 组合/8 波）
+│   ├── artifact.e2e.mjs   交付物黑盒（原生解压 + 纯 JS 回退各验一遍）
+│   ├── inflate.test.mjs   解压器 fuzz（三类块 × 9 档位 × 100 组随机）
+│   ├── singlefile.test.mjs 载荷保真（解出的 JS/CSS 与源码逐字节一致）
+│   ├── mutation.mjs       变异测试（注入 22 处故障，要求全部被抓）
+│   ├── lib/cdp.mjs        共享 CDP 驱动
 │   ├── shot.mjs           无头截图工具
 │   └── *.html             各模块自测页（forest / creatures / beasts / art / audio / ui）
 ├── vendor/three.min.js    three.js r160（构建时内联）
@@ -178,7 +188,7 @@ npm test             # 无头 Edge 自动对局验收（需要安装 Edge）
 
 | 平台约束（见 [Toy 发布 FAQ](https://www.bilibili.com/toy/publish/guide/faq)） | 本项目 |
 |---|---|
-| 入口 `index.html` 限制 1MB | 单文件版把 three.js 和全部代码内联，约 1.28MB 会超限；Toy 包入口只有约 1KB |
+| 入口 `index.html` 限制 1MB | 单文件版把 three.js 和全部代码压缩内联，约 1.04MB 会超限；Toy 包入口只有约 1KB |
 | 压缩包根目录必须有 `index.html` | `dist/toy/` 的根就是入口；直接压 `dist/` 会多套一层目录，页面打不开 |
 | 只发布白名单后缀（`.html/.css/.js/.png` 等） | 包内只有 `.html` / `.css` / `.js` |
 | 资源必须相对路径（`/assets/...` 会解析到站点根，白屏 / 404） | 全部是 `./assets/...` |
